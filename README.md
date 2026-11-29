@@ -34,3 +34,13 @@ bench --site <site> execute testifield_bridge.setup.point_webhooks --kwargs '{"u
 
 Licence: GPL-3.0 (see license.txt). Trademark: this app is not ERPNext and
 does not use the Frappe or ERPNext marks in its own name or branding.
+
+## Release
+
+A release is a pull request from `release/X.Y.Z` into `main` that sets
+`__version__` to X.Y.Z. When Ashish merges it with his approving review of its
+head commit, `tag-release.yml` tags `vX.Y.Z` on that head commit and makes the
+GitHub release; testifield pins the tag in `ops/erpnext/apps.json` and the
+commit in `ops/erpnext/bridge.commit`. It refuses, and says why, when the
+approval is missing or is of an older commit, the version differs, or the tag
+already exists. The decision's test: `python3 -I -m unittest discover -s .github/scripts`.

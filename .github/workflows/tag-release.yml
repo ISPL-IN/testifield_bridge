@@ -1,0 +1,54 @@
+# When Ashish merges a release/X.Y.Z pull request with his approving review,
+# tag vX.Y.Z on that pull request's head commit — the commit testifield pins in
+# ops/erpnext/bridge.commit — and make its GitHub release (testifield#191).
+# .github/scripts/release_decision.py decides, and refuses with the reason
+# unless he approved that head commit, the head's __init__.py says X.Y.Z and the
+# tag does not exist yet. Nothing else in the repository changes.
+name: tag-release
+on:
+  pull_request:
+    types: [closed]
+permissions: {}
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+jobs:
+  tag:
+    if: github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'release/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      # the merged commit: the decision script as reviewed, not the head's
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/release"; mkdir -p "$d"
+          gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" --jq '.[] | tojson' > "$d/reviews"
+          gh api --paginate "repos/$REPO/git/matching-refs/tags/v" --jq '.[].ref' > "$d/tags"
+          gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/testifield_bridge/__init__.py?ref=$HEAD_SHA" > "$d/init"
+          python3 -I .github/scripts/release_decision.py "$GITHUB_EVENT_PATH" "$d/reviews" "$d/tags" "$d/init" >> "$GITHUB_OUTPUT"
+      - name: tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          TAG: ${{ steps.decide.outputs.tag }}
+          SHA: ${{ steps.decide.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # creating the ref fails if the tag appeared since the decision: a tag is never moved
+          gh api "repos/$REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" > /dev/null
+          gh api "repos/$REPO/releases" -f "tag_name=$TAG" -f "name=$TAG" \
+            -f "body=Release pull request #$PR, approved by inovitsolutions at $SHA. Pin: apps.json $TAG, bridge.commit $SHA." > /dev/null
+          echo "tagged $TAG on $SHA and made its release"
