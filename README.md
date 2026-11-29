@@ -53,5 +53,6 @@ Gratuity submit path on a sandbox:
 - testifield-hr submits the same draft through `hr.submit_gratuity`;
 - the submitted one is cancelled again.
 
-It makes a test employee and the salary data a gratuity needs, all named
+It runs only where the site's own config has `tf_sandbox: 1`, which testifield's
+`site-setup.sh` sets where `TF_SANDBOX=1`. It makes a test employee and the salary data a gratuity needs, all named
 "TF Sandbox …". testifield's `ops/erpnext/gratuity-check.sh` runs it on the box.
