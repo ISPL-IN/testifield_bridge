@@ -27,6 +27,8 @@ def _stub():
         raise (exc or Exception)(msg)
     f.throw = throw
     f.db = types.SimpleNamespace(commit=lambda: log.append(("commit",)), rollback=lambda: log.append(("rollback",)))
+    f.conf = {"tf_sandbox": 1}
+    f.get_roles = lambda user=None: ["HR Manager", "All", "Guest"]
     utils = types.ModuleType("frappe.utils")
     pw = types.ModuleType("frappe.utils.password")
     sys.modules.update({"frappe": f, "frappe.utils": utils, "frappe.utils.password": pw})
@@ -52,6 +54,8 @@ class GratuityCheck(unittest.TestCase):
         self.cancelled = []
         self.sc._fixtures = lambda: {"employee": "EMP-9", "company": "C", "abbr": "A"}
         self.sc._hr_manager = lambda: "tf-sandbox-hr-manager@erp.internal"
+        self.disabled = []
+        self.sc._disable = lambda user: self.disabled.append(user)
         self.sc._draft = lambda fx: self.draft.name
         self.sc._load = lambda name: self.draft
         self.sc._cancel = lambda name: self.cancelled.append(name)
@@ -77,6 +81,49 @@ class GratuityCheck(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "sandbox only"):
                 self.sc.gratuity_submit_check(sandbox=s)
 
+    def test_only_on_a_site_whose_own_config_says_sandbox_whatever_the_argument(self):
+        # bench execute on a client site with sandbox=1 must still make nothing (PR 221 review)
+        for conf in ({}, {"tf_sandbox": 0}, {"tf_sandbox": "yes"}):
+            self.f.conf = conf
+            made = []
+            self.sc._fixtures = lambda: made.append(1)
+            with self.assertRaisesRegex(Exception, "tf_sandbox"):
+                self.sc.gratuity_submit_check(sandbox=1)
+            self.assertEqual(made, [])
+
+    def test_the_hr_manager_user_is_disabled_again_after_the_check(self):
+        self.hr_manager_submit(refused=True)
+        self.bridge_submit(docstatus=1)
+        self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"])
+
+    def test_the_hr_manager_user_is_disabled_even_when_the_check_fails(self):
+        self.hr_manager_submit(refused=True)
+        def broken(*a):
+            raise RuntimeError("site error")
+        self.sc._load = broken
+        with self.assertRaises(RuntimeError):
+            self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"])
+
+    def test_a_refusal_counts_only_when_the_user_really_holds_hr_manager(self):
+        self.f.get_roles = lambda user=None: ["All", "Guest"]
+        self.hr_manager_submit(refused=True)
+        self.bridge_submit(docstatus=1)
+        out = self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(out["hr_manager_submit"], "not checked: the user does not hold HR Manager")
+        self.assertFalse(out["ok"])
+
+    def test_a_cancel_that_fails_is_reported_and_fails_the_check(self):
+        self.hr_manager_submit(refused=True)
+        self.bridge_submit(docstatus=1)
+        def stuck(name):
+            raise type("LinkExistsError", (Exception,), {})("linked")
+        self.sc._cancel = stuck
+        out = self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(out["cancel"], "failed: LinkExistsError")
+        self.assertFalse(out["ok"])
+
     def test_the_hr_manager_is_refused_and_testifield_hr_submits_then_the_draft_is_cancelled(self):
         self.hr_manager_submit(refused=True)
         self.bridge_submit(docstatus=1)
@@ -84,6 +131,7 @@ class GratuityCheck(unittest.TestCase):
         self.assertEqual((out["hr_manager_submit"], out["testifield_hr_submit"], out["ok"]), ("refused", "submitted", True))
         self.assertEqual(self.submitted_by, ["tf-sandbox-hr-manager@erp.internal", self.sc.hr.HR_USER])
         self.assertEqual(self.cancelled, ["GRA-1"], "the sandbox is left as it was: cancelled, never deleted")
+        self.assertEqual(out["cancel"], "cancelled")
         self.assertEqual(self.f.session.user, "Administrator")
 
     def test_an_hr_manager_submit_that_goes_through_fails_the_check_and_is_rolled_back(self):

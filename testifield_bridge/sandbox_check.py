@@ -13,7 +13,9 @@ halves on a sandbox site:
 It makes what a gratuity needs, once, all named "TF Sandbox …": a holiday list,
 an employee who joined three years ago and is relieved today, a salary structure
 paying Basic, its assignment, and last month's salary slip; and an HR Manager user
-with no password, so nobody can sign in as it. Every run makes a new draft.
+with no password, enabled only while the check runs. Every run makes a new draft.
+It runs only where the argument says sandbox and the site's own config has
+tf_sandbox: 1 (site-setup.sh sets it where TF_SANDBOX=1).
 
     bench --site <site> execute testifield_bridge.sandbox_check.gratuity_submit_check --kwargs '{"sandbox": 1}'
 
@@ -39,43 +41,65 @@ TF_USER = "tf-sandbox-check"
 def gratuity_submit_check(sandbox=0):
     if int(sandbox or 0) != 1:
         frappe.throw("sandbox only (TF_SANDBOX=1): this makes a test employee and salary data")
+    # the argument is the caller's word; the site's own config must say so too, so a bench
+    # execute on a client site with sandbox=1 still makes nothing (testifield#221 review).
+    # site-setup.sh sets tf_sandbox only where .env says TF_SANDBOX=1
+    if frappe.conf.get("tf_sandbox") != 1:
+        frappe.throw("this site's config has no tf_sandbox: 1, so it is not a sandbox: nothing is made")
     frappe.set_user("Administrator")
     out = {}
     fx = _fixtures()
     hr_manager = _hr_manager()
     frappe.db.commit()
-    name = _draft(fx)
-    frappe.db.commit()
-
-    # 1. an HR Manager's own submit: refused, and whatever it did is undone
-    frappe.set_user(hr_manager)
     try:
-        _submit_as_session_user(name)
-        out["hr_manager_submit"] = "NOT REFUSED"
-    except frappe.PermissionError:
-        out["hr_manager_submit"] = "refused"
-    finally:
-        frappe.db.rollback()
-        frappe.set_user("Administrator")
-
-    # 2. testifield-hr, through the bridge, with what an approver saw
-    doc = _load(name)
-    frappe.set_user(hr.HR_USER)
-    try:
-        r = hr.submit_gratuity(doc.name, doc.tf_ref, TF_USER, doc.employee, doc.amount, str(doc.modified))
+        name = _draft(fx)
         frappe.db.commit()
-        out["testifield_hr_submit"] = "submitted" if r.get("docstatus") == 1 else f"docstatus {r.get('docstatus')}"
-    except Exception as e:      # reported, never raised: the check says what happened
-        frappe.db.rollback()
-        out["testifield_hr_submit"] = f"not submitted: {type(e).__name__}"
-    finally:
-        frappe.set_user("Administrator")
 
-    # 3. the sandbox's books as they were
-    if out["testifield_hr_submit"] == "submitted":
-        _cancel(name)
+        # 1. an HR Manager's own submit: refused, and whatever it did is undone. A refusal
+        # counts only from a user that really holds HR Manager
+        if "HR Manager" not in frappe.get_roles(hr_manager):
+            out["hr_manager_submit"] = "not checked: the user does not hold HR Manager"
+        else:
+            frappe.set_user(hr_manager)
+            try:
+                _submit_as_session_user(name)
+                out["hr_manager_submit"] = "NOT REFUSED"
+            except frappe.PermissionError:
+                out["hr_manager_submit"] = "refused"
+            finally:
+                frappe.db.rollback()
+                frappe.set_user("Administrator")
+
+        # 2. testifield-hr, through the bridge, with what an approver saw
+        doc = _load(name)
+        frappe.set_user(hr.HR_USER)
+        try:
+            r = hr.submit_gratuity(doc.name, doc.tf_ref, TF_USER, doc.employee, doc.amount, str(doc.modified))
+            frappe.db.commit()
+            out["testifield_hr_submit"] = "submitted" if r.get("docstatus") == 1 else f"docstatus {r.get('docstatus')}"
+        except Exception as e:      # reported, never raised: the check says what happened
+            frappe.db.rollback()
+            out["testifield_hr_submit"] = f"not submitted: {type(e).__name__}"
+        finally:
+            frappe.set_user("Administrator")
+
+        # 3. the sandbox's books as they were: cancelled (never deleted), by Administrator, on
+        # purpose: this is the check's own test document, not one an approver saw
+        if out["testifield_hr_submit"] == "submitted":
+            try:
+                _cancel(name)
+                frappe.db.commit()
+                out["cancel"] = "cancelled"
+            except Exception as e:
+                frappe.db.rollback()
+                out["cancel"] = f"failed: {type(e).__name__}"
+    finally:
+        # the HR Manager user exists enabled only while the check runs
+        frappe.set_user("Administrator")
+        _disable(hr_manager)
         frappe.db.commit()
-    out["ok"] = out["hr_manager_submit"] == "refused" and out["testifield_hr_submit"] == "submitted"
+    out["ok"] = (out.get("hr_manager_submit") == "refused" and out.get("testifield_hr_submit") == "submitted"
+                 and out.get("cancel") == "cancelled")
     print(json.dumps(out))
     return out
 
@@ -179,13 +203,21 @@ def _hr_manager():
         u.first_name = "TF Sandbox HR Manager"
         u.user_type = "System User"
         u.send_welcome_email = 0
-        u.enabled = 1
+    u.enabled = 1                        # only for the check: _disable turns it off again
     u.role_profile_name = None
     u.set("roles", [])
     u.append("roles", {"role": "HR Manager"})
     u.flags.ignore_permissions = True
     u.save()
     return HR_MANAGER
+
+
+def _disable(user):
+    """Disabled between checks: no password and disabled, so nobody can reset one and sign in."""
+    u = frappe.get_doc("User", user)
+    u.enabled = 0
+    u.flags.ignore_permissions = True
+    u.save()
 
 
 def _draft(fx):
