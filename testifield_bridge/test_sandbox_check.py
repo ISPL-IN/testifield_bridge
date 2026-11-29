@@ -160,7 +160,7 @@ class GratuityCheck(unittest.TestCase):
         self.sc._load = broken
         with self.assertRaises(RuntimeError):
             self.sc.gratuity_submit_check(sandbox=1)
-        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"] * 2, "at the start and at the end")
+        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"] * 3, "at the start, after its submit, at the end")
 
     def test_a_refusal_counts_only_when_the_user_really_holds_hr_manager(self):
         self.f.get_roles = lambda user=None: ["All", "Guest"]
