@@ -371,14 +371,17 @@ class HrBridge(unittest.TestCase):
         return self.hr.ensure_fixed_term_gratuity_rule()
 
     def test_a_basic_this_fixture_did_not_make_is_never_used_for_the_gratuity_rule(self):
+        own = {k: self.hr.SANDBOX_EARNING[k] for k in ("type", "salary_component_abbr", "description")}
         for basic in ({"type": "Deduction", "salary_component_abbr": "B", "description": self.hr.SANDBOX_EARNING["description"]},
-                      {"type": "Earning", "salary_component_abbr": "BAS", "description": "Basic pay (payroll)"}):
+                      {"type": "Earning", "salary_component_abbr": "BAS", "description": "Basic pay (payroll)"},
+                      {**own, "disabled": 1}, {**own, "amount_based_on_formula": 1}):
+            basic = {"disabled": 0, "amount_based_on_formula": 0, **basic}
             self.setUp()
             self.assertIn("this fixture did not make", self._rule_with_existing_basic(basic), basic)
             self.assertNotIn(("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE), self.store.docs)
 
     def test_the_fixture_own_basic_is_reused(self):
-        own = {k: self.hr.SANDBOX_EARNING[k] for k in ("type", "salary_component_abbr", "description")}
+        own = {**{k: self.hr.SANDBOX_EARNING[k] for k in ("type", "salary_component_abbr", "description")}, "disabled": 0, "amount_based_on_formula": 0}
         self.assertEqual(self._rule_with_existing_basic(own), "made")
         rule = self.store.docs[("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE)]
         self.assertEqual([r.salary_component for r in rule["applicable_earnings_component"]], ["Basic"])
