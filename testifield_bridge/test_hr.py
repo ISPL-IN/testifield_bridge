@@ -353,6 +353,30 @@ class HrBridge(unittest.TestCase):
         with self.assertRaises(self.frappe.PermissionError):
             self.hr.submit_gratuity("GR-1", "gr:1", "asha", "EMP-OTHER-COMPANY", 48076.92, "2026-11-27 10:00:00")
 
+    def test_the_fixed_term_rule_is_built_on_basic_when_the_standard_rule_names_no_earnings(self):
+        std = self.frappe.new_doc("Gratuity Rule"); std.update({"name": "Indian Standard Gratuity Rule", "minimum_year_for_gratuity": 5}); std.insert()
+        self.frappe.copy_doc = lambda d: _Doc(d.doctype, self.store, **{k: v for k, v in d.items() if k != "name"})
+        self.assertEqual(self.hr.ensure_fixed_term_gratuity_rule(), "made")
+        rule = self.store.docs[("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE)]
+        self.assertEqual(rule["minimum_year_for_gratuity"], 1)
+        self.assertEqual([r.salary_component for r in rule["applicable_earnings_component"]], ["Basic"])
+        self.assertEqual(self.store.docs[("Salary Component", "Salary Component-2")]["type"], "Earning")
+
+    def test_a_sandbox_fixture_that_fails_is_reported_and_the_set_up_goes_on(self):
+        settings = self.frappe.new_doc("HR Settings")
+        settings.meta = types.SimpleNamespace(has_field=lambda f: True)
+        self.frappe.get_single = lambda dt: settings
+        self.hr.ensure_hr_custom_fields = lambda **k: []
+        def refused():
+            raise type("MandatoryError", (Exception,), {})("[Gratuity Rule]: applicable_earnings_component")
+        self.hr.ensure_fixed_term_gratuity_rule = refused
+        out = self.hr.setup_hr(sandbox=1)
+        self.assertTrue(out["gratuity_rule"].startswith("not made: MandatoryError"))
+        self.assertIn("gratuity_submit_roles", out, "the set-up went on past the fixture")
+        self.assertEqual(self.store.rolled_back, [True], "only the fixture's own work is undone")
+        commits = [i for i, e in enumerate(self.store.events) if e[0] == "commit"]
+        self.assertTrue(commits, "the fields and settings were committed before the fixtures")
+
     def test_the_hr_user_gets_the_five_hr_roles_and_never_system_manager(self):
         out = self.hr.make_hr_integration_user()
         self.assertEqual(out["roles"], sorted(self.hr.HR_ROLES))

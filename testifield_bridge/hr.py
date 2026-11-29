@@ -43,6 +43,10 @@ STATUTORY_COMPONENTS = [
     {"salary_component": "Labour Welfare Fund (Employee)", "salary_component_abbr": "LWF", "type": "Deduction",
      "description": "Labour Welfare Fund, the employee's share (state rates)"},
 ]
+# the earnings a sandbox's gratuity rule is computed on, when the standard rule names none
+# (Frappe HR requires at least one; a fresh sandbox has no salary components)
+SANDBOX_EARNING = {"salary_component": "Basic", "salary_component_abbr": "B", "type": "Earning",
+                   "description": "Basic pay (sandbox): the earnings the fixed-term gratuity rule is computed on"}
 STANDARD_GRATUITY_RULE = "Indian Standard Gratuity Rule"
 FIXED_TERM_GRATUITY_RULE = "Fixed-term Gratuity Rule (one year)"
 
@@ -68,9 +72,16 @@ def setup_hr(sandbox=0):
     out = {"hrms": True}
     out["fields"] = ensure_hr_custom_fields(strict=True)
     out["settings"] = ensure_hr_settings()
+    frappe.db.commit()      # the fields and the settings stand, whatever a fixture below does
     if int(sandbox or 0) == 1:
-        out["components"] = ensure_statutory_components()
-        out["gratuity_rule"] = ensure_fixed_term_gratuity_rule()
+        # sandbox fixtures: a failure is reported and the set-up goes on, so the webhooks
+        # and the integration user are never held back by a fixture
+        for key, make in (("components", ensure_statutory_components), ("gratuity_rule", ensure_fixed_term_gratuity_rule)):
+            try:
+                out[key] = make()
+            except Exception as e:
+                frappe.db.rollback()
+                out[key] = f"not made: {type(e).__name__}: {str(e)[:200]}"
     else:
         out["components"] = out["gratuity_rule"] = "not on a site that is not a sandbox (TF_SANDBOX=1), until tested"
     out["gratuity_submit_roles"] = submit_roles("Gratuity")
@@ -160,6 +171,15 @@ def ensure_fixed_term_gratuity_rule():
     rule.name = FIXED_TERM_GRATUITY_RULE
     rule.flags.name_set = True
     rule.minimum_year_for_gratuity = 1
+    if not rule.get("applicable_earnings_component"):
+        # Frappe HR requires the earnings it is computed on; the standard rule names none
+        if not frappe.db.exists("Salary Component", SANDBOX_EARNING["salary_component"]):
+            basic = frappe.new_doc("Salary Component")
+            basic.update(SANDBOX_EARNING)
+            basic.flags.ignore_permissions = True
+            basic.insert()
+        rule.set("applicable_earnings_component", [])
+        rule.append("applicable_earnings_component", {"salary_component": SANDBOX_EARNING["salary_component"]})
     rule.flags.ignore_permissions = True
     rule.insert()
     return "made"
