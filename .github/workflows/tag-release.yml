@@ -20,11 +20,12 @@ jobs:
       contents: write
       pull-requests: read
     steps:
-      # main as it was before this merge: the decision script a release PR cannot edit for
-      # itself (#216); pinned to a commit, since the job holds a write token (v7.0.1)
+      # the merge commit and its first parent, which is main just before this merge; pinned to a
+      # commit, since the job holds a write token (v7.0.1)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 2
           persist-credentials: false
       - name: decide
         id: decide
@@ -36,10 +37,14 @@ jobs:
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/release"; mkdir -p "$d"
+          # the decision script as main had it just before this merge (the merge commit's first
+          # parent): a release PR cannot decide its own release with an edited script (#216), and
+          # the pull request's recorded base, which can lag behind main, is not used (testifield#220 review)
+          git show HEAD^1:.github/scripts/release_decision.py > "$d/decide.py"
           gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" --jq '.[] | tojson' > "$d/reviews"
           gh api --paginate "repos/$REPO/git/matching-refs/tags/v" --jq '.[].ref' > "$d/tags"
           gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/testifield_bridge/__init__.py?ref=$HEAD_SHA" > "$d/init"
-          python3 -B -I .github/scripts/release_decision.py "$GITHUB_EVENT_PATH" "$d/reviews" "$d/tags" "$d/init" >> "$GITHUB_OUTPUT"
+          python3 -B -I "$d/decide.py" "$GITHUB_EVENT_PATH" "$d/reviews" "$d/tags" "$d/init" >> "$GITHUB_OUTPUT"
       - name: tag and release
         env:
           GH_TOKEN: ${{ github.token }}
