@@ -7,13 +7,14 @@ halves on a sandbox site:
 
 1. a plain HR Manager's own submit of a draft Gratuity is refused (and undone);
 2. testifield-hr submits the same draft through submit_gratuity;
-3. the submitted gratuity is cancelled again, never deleted, so the sandbox's
-   books are as they were.
+3. the submitted gratuity is cancelled again, never deleted: the sandbox's books net
+   to zero, and each run leaves one submitted-and-cancelled gratuity with its GL entries
+   and their reversal.
 
 It makes what a gratuity needs, once, all named "TF Sandbox …": a holiday list,
 an employee who joined three years ago and is relieved today, a salary structure
 paying Basic, its assignment, and last month's salary slip; and an HR Manager user
-with no password, enabled only while the check runs. Every run makes a new draft.
+with no password, kept disabled and enabled only around its own submit. Every run makes a new draft.
 It runs only where the argument says sandbox, the site's own config has
 tf_sandbox: 1 (site-setup.sh sets it where TF_SANDBOX=1), and the site holds no
 company but the sandbox's.
@@ -64,7 +65,7 @@ def gratuity_submit_check(sandbox=0):
     fx = _fixtures()
     hr_manager = HR_MANAGER
     try:
-        # enabled inside the try, so _disable runs whatever fails from here on
+        # made (or kept) disabled; inside the try, so _disable runs whatever fails from here on
         hr_manager = _hr_manager()
         frappe.db.commit()
         name = _draft(fx)
@@ -75,6 +76,9 @@ def gratuity_submit_check(sandbox=0):
         if "HR Manager" not in frappe.get_roles(hr_manager):
             out["hr_manager_submit"] = "not checked: the user does not hold HR Manager"
         else:
+            # enabled for this submit alone, and disabled again straight after it
+            _enable(hr_manager)
+            frappe.db.commit()
             frappe.set_user(hr_manager)
             try:
                 _submit_as_session_user(name)
@@ -84,6 +88,8 @@ def gratuity_submit_check(sandbox=0):
             finally:
                 frappe.db.rollback()
                 frappe.set_user("Administrator")
+                _disable(hr_manager)
+                frappe.db.commit()
 
         # 2. testifield-hr, through the bridge, with what an approver saw
         doc = _load(name)
@@ -98,7 +104,7 @@ def gratuity_submit_check(sandbox=0):
         finally:
             frappe.set_user("Administrator")
 
-        # 3. the sandbox's books as they were: cancelled (never deleted), by Administrator, on
+        # 3. the sandbox's books back to net zero: cancelled (never deleted), by Administrator, on
         # purpose: this is the check's own test document, not one an approver saw
         if out["testifield_hr_submit"] == "submitted":
             try:
@@ -218,13 +224,20 @@ def _hr_manager():
         u.first_name = "TF Sandbox HR Manager"
         u.user_type = "System User"
         u.send_welcome_email = 0
-    u.enabled = 1                        # only for the check: _disable turns it off again
+    u.enabled = 0                        # enabled only around its own submit (_enable, _disable)
     u.role_profile_name = None
     u.set("roles", [])
     u.append("roles", {"role": "HR Manager"})
     u.flags.ignore_permissions = True
     u.save()
     return HR_MANAGER
+
+
+def _enable(user):
+    u = frappe.get_doc("User", user)
+    u.enabled = 1
+    u.flags.ignore_permissions = True
+    u.save()
 
 
 def _disable(user):

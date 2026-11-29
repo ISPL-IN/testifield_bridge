@@ -59,6 +59,8 @@ class GratuityCheck(unittest.TestCase):
         self.sc._hr_manager = lambda: "tf-sandbox-hr-manager@erp.internal"
         self.disabled = []
         self.sc._disable = lambda user: self.disabled.append(user)
+        self.events = []
+        self.sc._enable = lambda user: self.events.append(("enable", user))
         self.sc._draft = lambda fx: self.draft.name
         self.sc._load = lambda name: self.draft
         self.sc._cancel = lambda name: self.cancelled.append(name)
@@ -66,6 +68,7 @@ class GratuityCheck(unittest.TestCase):
 
     def hr_manager_submit(self, refused=True):
         def submit(name):
+            self.events.append(("submit as", self.f.session.user))
             self.submitted_by.append(self.f.session.user)
             if refused:
                 raise _PermissionError("no submit")
@@ -103,6 +106,18 @@ class GratuityCheck(unittest.TestCase):
             self.sc.gratuity_submit_check(sandbox=1)
         self.assertEqual(made, [])
 
+    def test_the_hr_manager_user_is_enabled_only_around_its_own_submit(self):
+        # made disabled, enabled just before its submit, disabled right after (PR 221 fourth review)
+        self.hr_manager_submit(refused=True)
+        self.bridge_submit(docstatus=1)
+        real = self.sc._disable
+        self.sc._disable = lambda user: (self.events.append(("disable", user)), real(user))
+        self.sc.gratuity_submit_check(sandbox=1)
+        u = "tf-sandbox-hr-manager@erp.internal"
+        i = self.events.index(("enable", u))
+        self.assertEqual(self.events[i:i + 3], [("enable", u), ("submit as", u), ("disable", u)])
+        self.assertEqual([e for e in self.events if e[0] == "enable"], [("enable", u)], "enabled once, for that submit only")
+
     def test_never_on_a_site_without_the_sandbox_company(self):
         self.f.companies = []
         made = []
@@ -136,7 +151,7 @@ class GratuityCheck(unittest.TestCase):
         self.hr_manager_submit(refused=True)
         self.bridge_submit(docstatus=1)
         self.sc.gratuity_submit_check(sandbox=1)
-        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"] * 2, "at the start and at the end")
+        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"] * 3, "at the start, after its submit, at the end")
 
     def test_the_hr_manager_user_is_disabled_even_when_the_check_fails(self):
         self.hr_manager_submit(refused=True)
