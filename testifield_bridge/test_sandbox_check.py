@@ -28,6 +28,8 @@ def _stub():
     f.throw = throw
     f.db = types.SimpleNamespace(commit=lambda: log.append(("commit",)), rollback=lambda: log.append(("rollback",)))
     f.conf = {"tf_sandbox": 1}
+    f.companies = ["INOV IT Solutions Pvt Ltd"]
+    f.get_all = lambda dt, pluck=None, **k: list(f.companies) if dt == "Company" else []
     f.get_roles = lambda user=None: ["HR Manager", "All", "Guest"]
     utils = types.ModuleType("frappe.utils")
     pw = types.ModuleType("frappe.utils.password")
@@ -90,6 +92,23 @@ class GratuityCheck(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "tf_sandbox"):
                 self.sc.gratuity_submit_check(sandbox=1)
             self.assertEqual(made, [])
+
+    def test_never_on_a_site_with_any_company_but_the_sandbox_one(self):
+        # one config key is not enough: a site holding a client's company is refused (PR 221 review)
+        self.f.companies = ["INOV IT Solutions Pvt Ltd", "Some Client Ltd"]
+        made = []
+        self.sc._fixtures = lambda: made.append(1)
+        with self.assertRaisesRegex(Exception, "Some Client Ltd"):
+            self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(made, [])
+
+    def test_the_hr_manager_user_is_disabled_even_when_enabling_it_fails_half_way(self):
+        def half(*a):
+            raise RuntimeError("commit failed")
+        self.sc._hr_manager = half
+        with self.assertRaises(RuntimeError):
+            self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"])
 
     def test_the_hr_manager_user_is_disabled_again_after_the_check(self):
         self.hr_manager_submit(refused=True)
