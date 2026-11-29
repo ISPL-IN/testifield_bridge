@@ -51,7 +51,8 @@ already exists. The decision's test: `python3 -B -I -m unittest discover -s .git
 Gratuity submit path on a sandbox:
 - a plain HR Manager's own submit is refused;
 - testifield-hr submits the same draft through `hr.submit_gratuity`;
-- the submitted one is cancelled again.
+- the submitted one is cancelled again (never deleted): the books net to zero, and each
+  run leaves one submitted-and-cancelled gratuity.
 
 It runs only where the site's own config has `tf_sandbox: 1`, which testifield's
 `site-setup.sh` sets where `TF_SANDBOX=1`. It makes a test employee and the salary data a gratuity needs, all named

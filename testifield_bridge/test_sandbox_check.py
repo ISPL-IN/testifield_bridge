@@ -28,6 +28,9 @@ def _stub():
     f.throw = throw
     f.db = types.SimpleNamespace(commit=lambda: log.append(("commit",)), rollback=lambda: log.append(("rollback",)))
     f.conf = {"tf_sandbox": 1}
+    f.companies = ["INOV IT Solutions Pvt Ltd"]
+    f.leftover = []
+    f.get_all = lambda dt, pluck=None, **k: list(f.companies) if dt == "Company" else (list(f.leftover) if dt == "Gratuity" else [])
     f.get_roles = lambda user=None: ["HR Manager", "All", "Guest"]
     utils = types.ModuleType("frappe.utils")
     pw = types.ModuleType("frappe.utils.password")
@@ -56,6 +59,8 @@ class GratuityCheck(unittest.TestCase):
         self.sc._hr_manager = lambda: "tf-sandbox-hr-manager@erp.internal"
         self.disabled = []
         self.sc._disable = lambda user: self.disabled.append(user)
+        self.events = []
+        self.sc._enable = lambda user: self.events.append(("enable", user))
         self.sc._draft = lambda fx: self.draft.name
         self.sc._load = lambda name: self.draft
         self.sc._cancel = lambda name: self.cancelled.append(name)
@@ -63,6 +68,7 @@ class GratuityCheck(unittest.TestCase):
 
     def hr_manager_submit(self, refused=True):
         def submit(name):
+            self.events.append(("submit as", self.f.session.user))
             self.submitted_by.append(self.f.session.user)
             if refused:
                 raise _PermissionError("no submit")
@@ -91,11 +97,61 @@ class GratuityCheck(unittest.TestCase):
                 self.sc.gratuity_submit_check(sandbox=1)
             self.assertEqual(made, [])
 
+    def test_never_on_a_site_with_any_company_but_the_sandbox_one(self):
+        # one config key is not enough: a site holding a client's company is refused (PR 221 review)
+        self.f.companies = ["INOV IT Solutions Pvt Ltd", "Some Client Ltd"]
+        made = []
+        self.sc._fixtures = lambda: made.append(1)
+        with self.assertRaisesRegex(Exception, "Some Client Ltd"):
+            self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(made, [])
+
+    def test_the_hr_manager_user_is_enabled_only_around_its_own_submit(self):
+        # made disabled, enabled just before its submit, disabled right after (PR 221 fourth review)
+        self.hr_manager_submit(refused=True)
+        self.bridge_submit(docstatus=1)
+        real = self.sc._disable
+        self.sc._disable = lambda user: (self.events.append(("disable", user)), real(user))
+        self.sc.gratuity_submit_check(sandbox=1)
+        u = "tf-sandbox-hr-manager@erp.internal"
+        i = self.events.index(("enable", u))
+        self.assertEqual(self.events[i:i + 3], [("enable", u), ("submit as", u), ("disable", u)])
+        self.assertEqual([e for e in self.events if e[0] == "enable"], [("enable", u)], "enabled once, for that submit only")
+
+    def test_never_on_a_site_without_the_sandbox_company(self):
+        self.f.companies = []
+        made = []
+        self.sc._fixtures = lambda: made.append(1)
+        with self.assertRaisesRegex(Exception, "not a sandbox"):
+            self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(made, [])
+
+    def test_a_stranded_hr_manager_and_a_stranded_submitted_check_gratuity_are_cleaned_first(self):
+        # a run killed after enabling the user or before its cancel is put right by the next run (PR 221 third review)
+        self.f.leftover = ["GRA-OLD"]
+        self.hr_manager_submit(refused=True)
+        self.bridge_submit(docstatus=1)
+        order = []
+        self.sc._disable = lambda user: (self.disabled.append(user), order.append("disable"))
+        self.sc._cancel = lambda name: (self.cancelled.append(name), order.append("cancel " + name))
+        self.sc._fixtures = lambda: (order.append("fixtures"), {"employee": "EMP-9", "company": "C", "abbr": "A"})[1]
+        self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(order[:3], ["disable", "cancel GRA-OLD", "fixtures"])
+        self.assertEqual(self.cancelled, ["GRA-OLD", "GRA-1"])
+
+    def test_the_hr_manager_user_is_disabled_even_when_enabling_it_fails_half_way(self):
+        def half(*a):
+            raise RuntimeError("commit failed")
+        self.sc._hr_manager = half
+        with self.assertRaises(RuntimeError):
+            self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"] * 2, "at the start and at the end")
+
     def test_the_hr_manager_user_is_disabled_again_after_the_check(self):
         self.hr_manager_submit(refused=True)
         self.bridge_submit(docstatus=1)
         self.sc.gratuity_submit_check(sandbox=1)
-        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"])
+        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"] * 3, "at the start, after its submit, at the end")
 
     def test_the_hr_manager_user_is_disabled_even_when_the_check_fails(self):
         self.hr_manager_submit(refused=True)
@@ -104,7 +160,7 @@ class GratuityCheck(unittest.TestCase):
         self.sc._load = broken
         with self.assertRaises(RuntimeError):
             self.sc.gratuity_submit_check(sandbox=1)
-        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"])
+        self.assertEqual(self.disabled, ["tf-sandbox-hr-manager@erp.internal"] * 3, "at the start, after its submit, at the end")
 
     def test_a_refusal_counts_only_when_the_user_really_holds_hr_manager(self):
         self.f.get_roles = lambda user=None: ["All", "Guest"]
