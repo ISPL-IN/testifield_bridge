@@ -79,6 +79,7 @@ def setup_hr(sandbox=0):
         for key, make in (("components", ensure_statutory_components), ("gratuity_rule", ensure_fixed_term_gratuity_rule)):
             try:
                 out[key] = make()
+                frappe.db.commit()      # each fixture that succeeds stands, whatever the next one does
             except Exception as e:
                 frappe.db.rollback()
                 out[key] = f"not made: {type(e).__name__}: {str(e)[:200]}"

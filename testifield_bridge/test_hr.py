@@ -370,12 +370,18 @@ class HrBridge(unittest.TestCase):
         def refused():
             raise type("MandatoryError", (Exception,), {})("[Gratuity Rule]: applicable_earnings_component")
         self.hr.ensure_fixed_term_gratuity_rule = refused
+        self.frappe.db.rollback = lambda: (self.store.rolled_back.append(True), self.store.events.append(("rollback",)))
         out = self.hr.setup_hr(sandbox=1)
         self.assertTrue(out["gratuity_rule"].startswith("not made: MandatoryError"))
         self.assertIn("gratuity_submit_roles", out, "the set-up went on past the fixture")
         self.assertEqual(self.store.rolled_back, [True], "only the fixture's own work is undone")
-        commits = [i for i, e in enumerate(self.store.events) if e[0] == "commit"]
-        self.assertTrue(commits, "the fields and settings were committed before the fixtures")
+        self.assertEqual(out["components"], {"made": ["ESI (Employee)", "Labour Welfare Fund (Employee)"]})
+        # the components were committed after they were made and before the rule failed, so its
+        # rollback cannot undo them: a commit lies between the last component insert and the rollback
+        ev = self.store.events
+        last_insert = max(i for i, e in enumerate(ev) if e[0] == "insert" and e[1] == "Salary Component")
+        rollback = next(i for i, e in enumerate(ev) if e[0] == "rollback")
+        self.assertTrue(any(e[0] == "commit" for e in ev[last_insert:rollback]), "the components are committed before the next fixture")
 
     def test_the_hr_user_gets_the_five_hr_roles_and_never_system_manager(self):
         out = self.hr.make_hr_integration_user()
