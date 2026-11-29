@@ -240,6 +240,17 @@ def _enable(user):
     u.save()
 
 
+def disable_test_user():
+    """box-up (site-setup.sh) runs this on every sandbox run, so a check killed while its HR
+    Manager user was enabled leaves it enabled until the next box-up at most (#226). A disabled
+    user cannot have its password reset in Frappe, so it cannot sign in. Only on a site whose
+    own config says it is a sandbox, like the check itself (testifield#230 review)."""
+    if frappe.conf.get("tf_sandbox") != 1:
+        return
+    _disable(HR_MANAGER)
+    frappe.db.commit()
+
+
 def _disable(user):
     """Disabled between checks: no password and disabled, so nobody can reset one and sign in."""
     if not frappe.db.exists("User", user):
@@ -287,6 +298,9 @@ def _load(name):
 
 
 def _cancel(name):
+    """Only the check's own gratuity: its tf_ref prefix, its tf_user and the sandbox company (#226)."""
     doc = frappe.get_doc("Gratuity", name)
+    if not (str(doc.tf_ref or "").startswith(TF_REF_PREFIX) and doc.tf_user == TF_USER and doc.company == COMPANY):
+        frappe.throw(f"Gratuity {name} is not the check's own: it is not cancelled")
     doc.flags.ignore_permissions = True
     doc.cancel()
