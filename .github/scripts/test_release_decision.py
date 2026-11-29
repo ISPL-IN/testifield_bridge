@@ -103,9 +103,16 @@ class Workflow(unittest.TestCase):
         with open(os.path.join(here, "..", "workflows", "tag-release.yml")) as f:
             self.yml = f.read()
 
-    def test_the_checkout_is_the_base_commit_not_the_pull_request(self):
-        # a release PR that edits release_decision.py must not decide its own release with the edit
-        self.assertRegex(self.yml, r"ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}")
+    def test_the_decision_script_is_main_just_before_the_merge(self):
+        # a release PR that edits release_decision.py must not decide its own release with the edit;
+        # and base.sha can lag behind main, so the script is the merge commit's first parent's (#220 review)
+        self.assertEqual(len(re.findall(r"uses: actions/checkout@", self.yml)), 1, "one checkout")
+        self.assertRegex(self.yml, r"ref: \$\{\{ github\.event\.pull_request\.merge_commit_sha \}\}\n\s+fetch-depth: 2")
+        self.assertNotIn("base.sha", self.yml)
+        self.assertIn('git show HEAD^1:.github/scripts/release_decision.py > "$d/decide.py"', self.yml)
+        runs = re.findall(r"python3 [^\n]*", self.yml)
+        self.assertEqual(len(runs), 1)
+        self.assertIn('"$d/decide.py"', runs[0], "the script run is the one taken from HEAD^1, not the checkout's")
 
     def test_every_action_is_pinned_to_a_full_commit(self):
         uses = re.findall(r"uses: (\S+)", self.yml)
