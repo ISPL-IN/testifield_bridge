@@ -1,0 +1,230 @@
+"""Sandbox only: prove the Gratuity submit path HR's spec relies on (testifield#217).
+
+No role holds submit on Gratuity as Frappe HR ships it, and none is granted
+(hr-lifecycle.md, *The integration account*, item 2): hr.submit_gratuity, called
+as testifield-hr, is the only way a gratuity is submitted. This check shows both
+halves on a sandbox site:
+
+1. a plain HR Manager's own submit of a draft Gratuity is refused (and undone);
+2. testifield-hr submits the same draft through submit_gratuity;
+3. the submitted gratuity is cancelled again, never deleted, so the sandbox's
+   books are as they were.
+
+It makes what a gratuity needs, once, all named "TF Sandbox …": a holiday list,
+an employee who joined three years ago and is relieved today, a salary structure
+paying Basic, its assignment, and last month's salary slip; and an HR Manager user
+with no password, so nobody can sign in as it. Every run makes a new draft.
+
+    bench --site <site> execute testifield_bridge.sandbox_check.gratuity_submit_check --kwargs '{"sandbox": 1}'
+
+It prints one JSON line: the two results and ok, and nothing of the site's data
+(no person, no amount).
+"""
+import json
+
+import frappe
+
+from testifield_bridge import hr
+
+COMPANY = "INOV IT Solutions Pvt Ltd"       # setup.make_sandbox_fixtures's company
+EMPLOYEE = "TF Sandbox Gratuity"
+HOLIDAYS = "TF Sandbox Holidays"
+STRUCTURE = "TF Sandbox Basic"
+HR_MANAGER = "tf-sandbox-hr-manager@erp.internal"
+BASIC = 30000
+TF_REF_PREFIX = "tf-sandbox-check:gratuity:"
+TF_USER = "tf-sandbox-check"
+
+
+def gratuity_submit_check(sandbox=0):
+    if int(sandbox or 0) != 1:
+        frappe.throw("sandbox only (TF_SANDBOX=1): this makes a test employee and salary data")
+    frappe.set_user("Administrator")
+    out = {}
+    fx = _fixtures()
+    hr_manager = _hr_manager()
+    frappe.db.commit()
+    name = _draft(fx)
+    frappe.db.commit()
+
+    # 1. an HR Manager's own submit: refused, and whatever it did is undone
+    frappe.set_user(hr_manager)
+    try:
+        _submit_as_session_user(name)
+        out["hr_manager_submit"] = "NOT REFUSED"
+    except frappe.PermissionError:
+        out["hr_manager_submit"] = "refused"
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+
+    # 2. testifield-hr, through the bridge, with what an approver saw
+    doc = _load(name)
+    frappe.set_user(hr.HR_USER)
+    try:
+        r = hr.submit_gratuity(doc.name, doc.tf_ref, TF_USER, doc.employee, doc.amount, str(doc.modified))
+        frappe.db.commit()
+        out["testifield_hr_submit"] = "submitted" if r.get("docstatus") == 1 else f"docstatus {r.get('docstatus')}"
+    except Exception as e:      # reported, never raised: the check says what happened
+        frappe.db.rollback()
+        out["testifield_hr_submit"] = f"not submitted: {type(e).__name__}"
+    finally:
+        frappe.set_user("Administrator")
+
+    # 3. the sandbox's books as they were
+    if out["testifield_hr_submit"] == "submitted":
+        _cancel(name)
+        frappe.db.commit()
+    out["ok"] = out["hr_manager_submit"] == "refused" and out["testifield_hr_submit"] == "submitted"
+    print(json.dumps(out))
+    return out
+
+
+# ---- the fixtures (run on the box; the decisions above are tested without a site) ----------
+
+def _fixtures():
+    from frappe.utils import add_years, getdate, nowdate
+    abbr = frappe.db.get_value("Company", COMPANY, "abbr")
+    if not abbr:
+        frappe.throw(f"{COMPANY} is not on this site: run box-up first")
+    today = getdate(nowdate())
+    joined = add_years(today, -3)
+    holidays = _holiday_list(joined, add_years(today, 1))
+    employee = _employee(joined, today, holidays)
+    _structure()
+    _assignment(employee, joined)
+    _slip(employee, today)
+    return {"employee": employee, "company": COMPANY, "abbr": abbr}
+
+
+def _holiday_list(from_date, to_date):
+    if not frappe.db.exists("Holiday List", HOLIDAYS):
+        h = frappe.new_doc("Holiday List")
+        h.holiday_list_name = HOLIDAYS
+        h.from_date = from_date
+        h.to_date = to_date
+        h.insert(ignore_permissions=True)
+    return HOLIDAYS
+
+
+def _employee(joined, relieved, holidays):
+    name = frappe.db.get_value("Employee", {"first_name": EMPLOYEE, "company": COMPANY}, "name")
+    if name:
+        return name
+    e = frappe.new_doc("Employee")
+    e.first_name = EMPLOYEE
+    e.company = COMPANY
+    e.gender = frappe.db.get_value("Gender", {}, "name")
+    e.date_of_birth = "1990-01-01"
+    e.date_of_joining = joined
+    e.relieving_date = relieved          # the gratuity is computed to this date
+    e.status = "Active"                  # a salary slip needs an active employee
+    e.holiday_list = holidays
+    e.insert(ignore_permissions=True)
+    return e.name
+
+
+def _structure():
+    if frappe.db.exists("Salary Structure", STRUCTURE):
+        return
+    s = frappe.new_doc("Salary Structure")
+    s.set("__newname", STRUCTURE)
+    s.company = COMPANY
+    s.payroll_frequency = "Monthly"
+    s.is_active = "Yes"
+    s.currency = frappe.db.get_value("Company", COMPANY, "default_currency")
+    s.append("earnings", {"salary_component": "Basic", "abbr": "B", "amount": BASIC})
+    s.insert(ignore_permissions=True)
+    s.submit()
+
+
+def _assignment(employee, joined):
+    if frappe.db.exists("Salary Structure Assignment", {"employee": employee, "docstatus": 1}):
+        return
+    a = frappe.new_doc("Salary Structure Assignment")
+    a.employee = employee
+    a.salary_structure = STRUCTURE
+    a.company = COMPANY
+    a.from_date = joined
+    a.base = BASIC
+    a.currency = frappe.db.get_value("Company", COMPANY, "default_currency")
+    a.insert(ignore_permissions=True)
+    a.submit()
+
+
+def _slip(employee, today):
+    from frappe.utils import add_months, get_first_day, get_last_day
+    if frappe.db.exists("Salary Slip", {"employee": employee, "docstatus": 1}):
+        return
+    start = get_first_day(add_months(today, -1))
+    s = frappe.new_doc("Salary Slip")
+    s.employee = employee
+    s.company = COMPANY
+    s.payroll_frequency = "Monthly"
+    s.start_date = start
+    s.end_date = get_last_day(start)
+    s.posting_date = get_last_day(start)
+    s.insert(ignore_permissions=True)
+    s.submit()
+
+
+def _hr_manager():
+    """A user holding HR Manager alone, with no password: nobody signs in as it."""
+    if frappe.db.exists("User", HR_MANAGER):
+        u = frappe.get_doc("User", HR_MANAGER)
+    else:
+        u = frappe.new_doc("User")
+        u.name = HR_MANAGER
+        u.email = HR_MANAGER
+        u.first_name = "TF Sandbox HR Manager"
+        u.user_type = "System User"
+        u.send_welcome_email = 0
+        u.enabled = 1
+    u.role_profile_name = None
+    u.set("roles", [])
+    u.append("roles", {"role": "HR Manager"})
+    u.flags.ignore_permissions = True
+    u.save()
+    return HR_MANAGER
+
+
+def _draft(fx):
+    """A new draft each run, paid through the books (its accounts the company's own)."""
+    company, abbr = fx["company"], fx["abbr"]
+    expense = frappe.db.get_value("Account", {"company": company, "account_name": "Salary", "is_group": 0}, "name")
+    payable = (frappe.db.get_value("Company", company, "default_payroll_payable_account")
+               or frappe.db.get_value("Account", {"company": company, "account_name": "Payroll Payable", "is_group": 0}, "name"))
+    cost_center = frappe.db.get_value("Company", company, "cost_center")
+    missing = [n for n, v in (("a Salary expense account", expense), ("a Payroll Payable account", payable),
+                              ("a default cost centre", cost_center)) if not v]
+    if missing:
+        frappe.throw(f"{company} has no {', '.join(missing)}: the sandbox gratuity cannot be made")
+    from frappe.utils import nowdate
+    g = frappe.new_doc("Gratuity")
+    g.employee = fx["employee"]
+    g.company = company
+    g.posting_date = nowdate()
+    g.gratuity_rule = hr.FIXED_TERM_GRATUITY_RULE
+    g.pay_via_salary_slip = 0
+    g.expense_account = expense
+    g.payable_account = payable
+    g.cost_center = cost_center
+    g.tf_ref = TF_REF_PREFIX + frappe.generate_hash(length=10)
+    g.tf_user = TF_USER
+    g.insert(ignore_permissions=True)    # validate computes the amount from the slip and the rule
+    return g.name
+
+
+def _submit_as_session_user(name):
+    """The submit Desk does for whoever is signed in: no ignore_permissions."""
+    frappe.get_doc("Gratuity", name).submit()
+
+
+def _load(name):
+    return frappe.get_doc("Gratuity", name)
+
+
+def _cancel(name):
+    doc = frappe.get_doc("Gratuity", name)
+    doc.flags.ignore_permissions = True
+    doc.cancel()

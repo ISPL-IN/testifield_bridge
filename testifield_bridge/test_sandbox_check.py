@@ -1,0 +1,119 @@
+"""The Gratuity submit check's decisions, without a site (testifield#217). On the box
+it runs against the real sandbox; here the fixtures are stand-ins.
+
+    python3 -B -m unittest testifield_bridge.test_sandbox_check
+"""
+import importlib, sys, types, unittest
+
+
+class _PermissionError(Exception):
+    pass
+
+
+def _stub():
+    f = types.ModuleType("frappe")
+    f.PermissionError = _PermissionError
+    f.ValidationError = type("ValidationError", (Exception,), {})
+    f._ = lambda s: s
+    f.whitelist = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda fn: fn))
+    log = []
+    f.log = log
+    f.session = types.SimpleNamespace(user="Administrator")
+    def set_user(u):
+        f.session.user = u
+        log.append(("user", u))
+    f.set_user = set_user
+    def throw(msg, exc=None):
+        raise (exc or Exception)(msg)
+    f.throw = throw
+    f.db = types.SimpleNamespace(commit=lambda: log.append(("commit",)), rollback=lambda: log.append(("rollback",)))
+    utils = types.ModuleType("frappe.utils")
+    pw = types.ModuleType("frappe.utils.password")
+    sys.modules.update({"frappe": f, "frappe.utils": utils, "frappe.utils.password": pw})
+    return f
+
+
+try:
+    import frappe  # noqa: F401
+    REAL = True
+except ImportError:
+    REAL = False
+
+
+@unittest.skipIf(REAL, "runs without a site")
+class GratuityCheck(unittest.TestCase):
+    def setUp(self):
+        self.f = _stub()
+        for m in ("testifield_bridge.sandbox_check", "testifield_bridge.hr"):
+            sys.modules.pop(m, None)
+        self.sc = importlib.import_module("testifield_bridge.sandbox_check")
+        self.draft = types.SimpleNamespace(name="GRA-1", tf_ref="tf-sandbox-check:gratuity:x", employee="EMP-9",
+                                           amount=51923.08, modified="2026-11-29 07:30:00.000001", docstatus=0)
+        self.cancelled = []
+        self.sc._fixtures = lambda: {"employee": "EMP-9", "company": "C", "abbr": "A"}
+        self.sc._hr_manager = lambda: "tf-sandbox-hr-manager@erp.internal"
+        self.sc._draft = lambda fx: self.draft.name
+        self.sc._load = lambda name: self.draft
+        self.sc._cancel = lambda name: self.cancelled.append(name)
+        self.submitted_by = []
+
+    def hr_manager_submit(self, refused=True):
+        def submit(name):
+            self.submitted_by.append(self.f.session.user)
+            if refused:
+                raise _PermissionError("no submit")
+        self.sc._submit_as_session_user = submit
+
+    def bridge_submit(self, docstatus=1):
+        def submit_gratuity(name, tf_ref, tf_user, employee, amount, modified):
+            self.submitted_by.append(self.f.session.user)
+            self.assertEqual((name, tf_ref, employee, amount, modified),
+                             (self.draft.name, self.draft.tf_ref, self.draft.employee, self.draft.amount, self.draft.modified))
+            return {"name": name, "docstatus": docstatus, "existing": False}
+        self.sc.hr.submit_gratuity = submit_gratuity
+
+    def test_only_on_a_sandbox(self):
+        for s in (0, None, "0"):
+            with self.assertRaisesRegex(Exception, "sandbox only"):
+                self.sc.gratuity_submit_check(sandbox=s)
+
+    def test_the_hr_manager_is_refused_and_testifield_hr_submits_then_the_draft_is_cancelled(self):
+        self.hr_manager_submit(refused=True)
+        self.bridge_submit(docstatus=1)
+        out = self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual((out["hr_manager_submit"], out["testifield_hr_submit"], out["ok"]), ("refused", "submitted", True))
+        self.assertEqual(self.submitted_by, ["tf-sandbox-hr-manager@erp.internal", self.sc.hr.HR_USER])
+        self.assertEqual(self.cancelled, ["GRA-1"], "the sandbox is left as it was: cancelled, never deleted")
+        self.assertEqual(self.f.session.user, "Administrator")
+
+    def test_an_hr_manager_submit_that_goes_through_fails_the_check_and_is_rolled_back(self):
+        self.hr_manager_submit(refused=False)
+        self.bridge_submit(docstatus=1)
+        out = self.sc.gratuity_submit_check(sandbox=1)
+        self.assertEqual(out["hr_manager_submit"], "NOT REFUSED")
+        self.assertFalse(out["ok"])
+        i = self.f.log.index(("user", "tf-sandbox-hr-manager@erp.internal"))
+        self.assertIn(("rollback",), self.f.log[i:], "whatever the HR Manager did is undone")
+
+    def test_a_bridge_submit_that_is_refused_fails_the_check_and_says_why(self):
+        self.hr_manager_submit(refused=True)
+        def refused(*a):
+            raise Exception("Gratuity GRA-1 is not the one that was approved (amount changed)")
+        self.sc.hr.submit_gratuity = refused
+        out = self.sc.gratuity_submit_check(sandbox=1)
+        self.assertFalse(out["ok"])
+        self.assertTrue(out["testifield_hr_submit"].startswith("not submitted: Exception"), out)
+        self.assertEqual(self.cancelled, [], "nothing submitted, nothing to cancel")
+        self.assertEqual(self.f.session.user, "Administrator")
+
+    def test_the_output_names_no_person_and_no_amount(self):
+        self.hr_manager_submit(refused=True)
+        self.bridge_submit(docstatus=1)
+        out = self.sc.gratuity_submit_check(sandbox=1)
+        text = repr(out)
+        self.assertNotIn("51923", text)
+        self.assertNotIn("EMP-9", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
