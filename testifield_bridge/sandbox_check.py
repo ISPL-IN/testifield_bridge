@@ -14,8 +14,9 @@ It makes what a gratuity needs, once, all named "TF Sandbox …": a holiday list
 an employee who joined three years ago and is relieved today, a salary structure
 paying Basic, its assignment, and last month's salary slip; and an HR Manager user
 with no password, enabled only while the check runs. Every run makes a new draft.
-It runs only where the argument says sandbox and the site's own config has
-tf_sandbox: 1 (site-setup.sh sets it where TF_SANDBOX=1).
+It runs only where the argument says sandbox, the site's own config has
+tf_sandbox: 1 (site-setup.sh sets it where TF_SANDBOX=1), and the site holds no
+company but the sandbox's.
 
     bench --site <site> execute testifield_bridge.sandbox_check.gratuity_submit_check --kwargs '{"sandbox": 1}'
 
@@ -46,12 +47,18 @@ def gratuity_submit_check(sandbox=0):
     # site-setup.sh sets tf_sandbox only where .env says TF_SANDBOX=1
     if frappe.conf.get("tf_sandbox") != 1:
         frappe.throw("this site's config has no tf_sandbox: 1, so it is not a sandbox: nothing is made")
+    # and a site that holds any company but the sandbox's is not one, whatever its config says
+    others = [c for c in frappe.get_all("Company", pluck="name") if c != COMPANY]
+    if others:
+        frappe.throw(f"this site holds other companies ({', '.join(sorted(others))}): not a sandbox, nothing is made")
     frappe.set_user("Administrator")
     out = {}
     fx = _fixtures()
-    hr_manager = _hr_manager()
-    frappe.db.commit()
+    hr_manager = HR_MANAGER
     try:
+        # enabled inside the try, so _disable runs whatever fails from here on
+        hr_manager = _hr_manager()
+        frappe.db.commit()
         name = _draft(fx)
         frappe.db.commit()
 
@@ -214,6 +221,8 @@ def _hr_manager():
 
 def _disable(user):
     """Disabled between checks: no password and disabled, so nobody can reset one and sign in."""
+    if not frappe.db.exists("User", user):
+        return
     u = frappe.get_doc("User", user)
     u.enabled = 0
     u.flags.ignore_permissions = True
