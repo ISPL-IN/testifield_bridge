@@ -43,4 +43,4 @@ head commit, `tag-release.yml` tags `vX.Y.Z` on that head commit and makes the
 GitHub release; testifield pins the tag in `ops/erpnext/apps.json` and the
 commit in `ops/erpnext/bridge.commit`. It refuses, and says why, when the
 approval is missing or is of an older commit, the version differs, or the tag
-already exists. The decision's test: `python3 -I -m unittest discover -s .github/scripts`.
+already exists. The decision's test: `python3 -B -I -m unittest discover -s .github/scripts` (`-B`: no compiled caches, which box-up's bridge-check refuses).

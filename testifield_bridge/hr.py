@@ -79,7 +79,8 @@ def setup_hr(sandbox=0):
     if int(sandbox or 0) == 1:
         # sandbox fixtures: a failure is reported and the set-up goes on, so the webhooks
         # and the integration user are never held back by a fixture
-        for key, make in (("components", ensure_statutory_components), ("gratuity_rule", ensure_fixed_term_gratuity_rule)):
+        for key, make in (("components", ensure_statutory_components),
+                          ("gratuity_rule", lambda: ensure_fixed_term_gratuity_rule(sandbox=1))):
             try:
                 out[key] = make()
                 frappe.db.commit()      # each fixture that succeeds stands, whatever the next one does
@@ -166,9 +167,12 @@ def ensure_statutory_components():
     return {"made": made}
 
 
-def ensure_fixed_term_gratuity_rule():
+def ensure_fixed_term_gratuity_rule(sandbox=0):
     """A copy of the Indian standard rule with a minimum of one year (fixed-term
-    staff, Labour Codes); the slabs and earnings stay the standard rule's."""
+    staff, Labour Codes); the slabs and earnings stay the standard rule's. Only on a
+    sandbox, whoever calls it: the rule's earnings are chosen for a sandbox (#216)."""
+    if int(sandbox or 0) != 1:
+        return "not made: not a sandbox (TF_SANDBOX=1); a person sets the rule on a live site"
     if frappe.db.exists("Gratuity Rule", FIXED_TERM_GRATUITY_RULE):
         return "exists"
     if not frappe.db.exists("Gratuity Rule", STANDARD_GRATUITY_RULE):
@@ -181,14 +185,18 @@ def ensure_fixed_term_gratuity_rule():
         # Frappe HR requires the earnings it is computed on; the standard rule names none
         name = SANDBOX_EARNING["salary_component"]
         existing = frappe.db.get_value("Salary Component", name, ["type", "salary_component_abbr", "description",
-                                                                  "disabled", "amount_based_on_formula"], as_dict=True)
+                                                                  "disabled", "amount_based_on_formula",
+                                                                  "statistical_component", "depends_on_payment_days"],
+                                       as_dict=True)
         # only a Basic that is this fixture's own or Frappe HR's stock one (an Earning, abbreviated B,
         # described as either), enabled and not formula-based: the rule's earnings are never a
         # component someone set up for another purpose
         if existing and ((existing.type, existing.salary_component_abbr) != (
                 SANDBOX_EARNING["type"], SANDBOX_EARNING["salary_component_abbr"])
                 or existing.description not in (SANDBOX_EARNING["description"], FRAPPE_HR_STOCK_BASIC_DESCRIPTION)
-                or existing.disabled or existing.amount_based_on_formula):
+                or existing.disabled or existing.amount_based_on_formula
+                # and paid as Frappe HR's stock Basic is: counted in the totals, by payment days
+                or existing.statistical_component or not existing.depends_on_payment_days):
             return (f"not made: a Salary Component {name} exists that this fixture did not make "
                     f"({existing.type}, {existing.salary_component_abbr}); a person decides the rule's earnings")
         if not existing:

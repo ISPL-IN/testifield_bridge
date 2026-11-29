@@ -13,7 +13,7 @@ and nothing is tagged:
 - testifield_bridge/__init__.py at that commit says __version__ = "X.Y.Z";
 - no tag vX.Y.Z exists yet (a tag is never moved).
 
-    python3 -I release_decision.py EVENT REVIEWS TAGS INIT
+    python3 -B -I release_decision.py EVENT REVIEWS TAGS INIT
 EVENT is the pull_request event's JSON; REVIEWS one review per line (JSON);
 TAGS one tag ref per line (refs/tags/...); INIT the head's __init__.py. On a
 release it prints "tag=vX.Y.Z" and "sha=<head commit>" and exits 0; otherwise
