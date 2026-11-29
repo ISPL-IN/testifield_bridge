@@ -44,3 +44,14 @@ GitHub release; testifield pins the tag in `ops/erpnext/apps.json` and the
 commit in `ops/erpnext/bridge.commit`. It refuses, and says why, when the
 approval is missing or is of an older commit, the version differs, or the tag
 already exists. The decision's test: `python3 -B -I -m unittest discover -s .github/scripts` (`-B`: no compiled caches, which box-up's bridge-check refuses).
+
+## Sandbox check
+
+`sandbox_check.gratuity_submit_check` (sandbox only, testifield#217) shows the
+Gratuity submit path on a sandbox:
+- a plain HR Manager's own submit is refused;
+- testifield-hr submits the same draft through `hr.submit_gratuity`;
+- the submitted one is cancelled again.
+
+It makes a test employee and the salary data a gratuity needs, all named
+"TF Sandbox …". testifield's `ops/erpnext/gratuity-check.sh` runs it on the box.
