@@ -176,9 +176,13 @@ def ensure_fixed_term_gratuity_rule():
     rule.minimum_year_for_gratuity = 1
     if not rule.get("applicable_earnings_component"):
         # Frappe HR requires the earnings it is computed on; the standard rule names none
-        existing = frappe.db.get_value("Salary Component", SANDBOX_EARNING["salary_component"], "type")
-        if existing and existing != "Earning":
-            return f"not made: {SANDBOX_EARNING['salary_component']} exists as a {existing}, not an Earning; a gratuity is computed on earnings"
+        name = SANDBOX_EARNING["salary_component"]
+        existing = frappe.db.get_value("Salary Component", name, ["type", "salary_component_abbr", "description"], as_dict=True)
+        # only the Basic this fixture made: a gratuity is never computed on someone else's component
+        if existing and (existing.type, existing.salary_component_abbr, existing.description) != (
+                SANDBOX_EARNING["type"], SANDBOX_EARNING["salary_component_abbr"], SANDBOX_EARNING["description"]):
+            return (f"not made: a Salary Component {name} exists that this fixture did not make "
+                    f"({existing.type}, {existing.salary_component_abbr}); a person decides the rule's earnings")
         if not existing:
             basic = frappe.new_doc("Salary Component")
             basic.update(SANDBOX_EARNING)

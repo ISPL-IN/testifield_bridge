@@ -363,13 +363,25 @@ class HrBridge(unittest.TestCase):
         self.assertEqual([r.salary_component for r in rule["applicable_earnings_component"]], ["Basic"])
         self.assertEqual(self.store.docs[("Salary Component", "Salary Component-2")]["type"], "Earning")
 
-    def test_a_basic_that_is_not_an_earning_is_never_used_for_the_gratuity_rule(self):
+    def _rule_with_existing_basic(self, basic):
         std = self.frappe.new_doc("Gratuity Rule"); std.update({"name": "Indian Standard Gratuity Rule"}); std.insert()
         self.frappe.copy_doc = lambda d: _Doc(d.doctype, self.store, **{k: v for k, v in d.items() if k != "name"})
         real = self.frappe.db.get_value
-        self.frappe.db.get_value = lambda dt, f, fields=None, as_dict=False: "Deduction" if dt == "Salary Component" else real(dt, f, fields, as_dict)
-        self.assertIn("exists as a Deduction", self.hr.ensure_fixed_term_gratuity_rule())
-        self.assertNotIn(("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE), self.store.docs)
+        self.frappe.db.get_value = lambda dt, f, fields=None, as_dict=False: (types.SimpleNamespace(**basic) if basic else None) if dt == "Salary Component" else real(dt, f, fields, as_dict)
+        return self.hr.ensure_fixed_term_gratuity_rule()
+
+    def test_a_basic_this_fixture_did_not_make_is_never_used_for_the_gratuity_rule(self):
+        for basic in ({"type": "Deduction", "salary_component_abbr": "B", "description": self.hr.SANDBOX_EARNING["description"]},
+                      {"type": "Earning", "salary_component_abbr": "BAS", "description": "Basic pay (payroll)"}):
+            self.setUp()
+            self.assertIn("this fixture did not make", self._rule_with_existing_basic(basic), basic)
+            self.assertNotIn(("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE), self.store.docs)
+
+    def test_the_fixture_own_basic_is_reused(self):
+        own = {k: self.hr.SANDBOX_EARNING[k] for k in ("type", "salary_component_abbr", "description")}
+        self.assertEqual(self._rule_with_existing_basic(own), "made")
+        rule = self.store.docs[("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE)]
+        self.assertEqual([r.salary_component for r in rule["applicable_earnings_component"]], ["Basic"])
 
     def test_a_fixture_error_that_is_not_a_validation_still_stops_the_set_up(self):
         settings = self.frappe.new_doc("HR Settings")
