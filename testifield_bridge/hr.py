@@ -47,6 +47,9 @@ STATUTORY_COMPONENTS = [
 # (Frappe HR requires at least one; a fresh sandbox has no salary components)
 SANDBOX_EARNING = {"salary_component": "Basic", "salary_component_abbr": "B", "type": "Earning",
                    "description": "Basic pay (sandbox): the earnings the fixed-term gratuity rule is computed on"}
+# the Basic Frappe HR itself makes when a site is set up: used as the sandbox rule's earnings
+# too (Ashish, 29 Nov, #208), when it is enabled and not formula-based like the fixture's own
+FRAPPE_HR_STOCK_BASIC_DESCRIPTION = "Basic"
 STANDARD_GRATUITY_RULE = "Indian Standard Gratuity Rule"
 FIXED_TERM_GRATUITY_RULE = "Fixed-term Gratuity Rule (one year)"
 
@@ -179,10 +182,12 @@ def ensure_fixed_term_gratuity_rule():
         name = SANDBOX_EARNING["salary_component"]
         existing = frappe.db.get_value("Salary Component", name, ["type", "salary_component_abbr", "description",
                                                                   "disabled", "amount_based_on_formula"], as_dict=True)
-        # only a Basic that looks like this fixture's own, enabled and not formula-based: the rule's
-        # earnings are never a component someone else set up for another purpose
-        if existing and ((existing.type, existing.salary_component_abbr, existing.description) != (
-                SANDBOX_EARNING["type"], SANDBOX_EARNING["salary_component_abbr"], SANDBOX_EARNING["description"])
+        # only a Basic that is this fixture's own or Frappe HR's stock one (an Earning, abbreviated B,
+        # described as either), enabled and not formula-based: the rule's earnings are never a
+        # component someone set up for another purpose
+        if existing and ((existing.type, existing.salary_component_abbr) != (
+                SANDBOX_EARNING["type"], SANDBOX_EARNING["salary_component_abbr"])
+                or existing.description not in (SANDBOX_EARNING["description"], FRAPPE_HR_STOCK_BASIC_DESCRIPTION)
                 or existing.disabled or existing.amount_based_on_formula):
             return (f"not made: a Salary Component {name} exists that this fixture did not make "
                     f"({existing.type}, {existing.salary_component_abbr}); a person decides the rule's earnings")
@@ -220,6 +225,9 @@ def make_hr_integration_user(email=HR_USER, full_name="Testifield HR", regenerat
         user = frappe.get_doc("User", email)
     else:
         user = frappe.new_doc("User")
+        # a User is named by its email; validate (run below, before the save) reads the email
+        # from the name, which a new document gets only at insert (the 29 Nov box run, #208)
+        user.name = email
         user.email = email
         user.first_name = full_name
         user.user_type = "System User"

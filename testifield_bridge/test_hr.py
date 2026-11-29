@@ -57,6 +57,10 @@ class _Doc(dict):
 
     def run_method(self, m):
         self._store.events.append(("run_method", m))
+        if self.doctype == "User" and m == "validate":
+            # Frappe's User.validate reads the email from the name (validate_email_type(self.name)),
+            # and a new User has no name until it is given one: the 29 Nov box run (#208)
+            self.get("name").strip()
 
     def calculate_work_experience_and_amount(self):
         # hrms recomputes from salary slips and the rule; a test sets "recomputed" to differ
@@ -380,6 +384,22 @@ class HrBridge(unittest.TestCase):
             self.assertIn("this fixture did not make", self._rule_with_existing_basic(basic), basic)
             self.assertNotIn(("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE), self.store.docs)
 
+    def test_frappe_hr_stock_basic_is_used_for_the_gratuity_rule(self):
+        # the Basic Frappe HR makes at site set-up (Earning, B, "Basic"): Ashish's choice (a), #208
+        stock = {"type": "Earning", "salary_component_abbr": "B", "description": "Basic", "disabled": 0, "amount_based_on_formula": 0}
+        self.assertEqual(self._rule_with_existing_basic(stock), "made")
+        rule = self.store.docs[("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE)]
+        self.assertEqual([r.salary_component for r in rule["applicable_earnings_component"]], ["Basic"])
+        self.assertFalse([e for e in self.store.events if e[0] == "insert" and e[1] == "Salary Component"], "nothing new made")
+
+    def test_a_stock_looking_basic_that_is_disabled_formula_based_or_described_otherwise_is_refused(self):
+        stock = {"type": "Earning", "salary_component_abbr": "B", "description": "Basic", "disabled": 0, "amount_based_on_formula": 0}
+        for basic in ({**stock, "disabled": 1}, {**stock, "amount_based_on_formula": 1},
+                      {**stock, "description": "Basic pay (payroll)"}, {**stock, "type": "Deduction"}):
+            self.setUp()
+            self.assertIn("this fixture did not make", self._rule_with_existing_basic(basic), basic)
+            self.assertNotIn(("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE), self.store.docs)
+
     def test_the_fixture_own_basic_is_reused(self):
         own = {**{k: self.hr.SANDBOX_EARNING[k] for k in ("type", "salary_component_abbr", "description")}, "disabled": 0, "amount_based_on_formula": 0}
         self.assertEqual(self._rule_with_existing_basic(own), "made")
@@ -423,6 +443,17 @@ class HrBridge(unittest.TestCase):
         self.assertEqual(out["roles"], sorted(self.hr.HR_ROLES))
         self.assertNotIn("System Manager", out["roles"])
         self.assertEqual(out["user"], self.hr.HR_USER)
+
+    def test_a_new_hr_user_is_named_by_its_email_before_it_is_validated(self):
+        out = self.hr.make_hr_integration_user()
+        self.assertEqual(out["user"], self.hr.HR_USER)
+        self.assertIn("api_secret", out, "made now, so its secret is returned once")
+
+    def test_an_existing_hr_user_keeps_its_name_and_its_key(self):
+        user = self.frappe.new_doc("User"); user.update({"name": self.hr.HR_USER, "email": self.hr.HR_USER, "api_key": "kept"}); user.insert()
+        out = self.hr.make_hr_integration_user()
+        self.assertEqual((out["user"], out["api_key"]), (self.hr.HR_USER, "kept"))
+        self.assertNotIn("api_secret", out, "a re-run without rotate never prints a secret")
 
     def test_submit_roles_reads_docperm_and_custom_docperm(self):
         self.store.perms += [("DocPerm", "Gratuity", "HR Manager", 1), ("Custom DocPerm", "Gratuity", "Accounts Manager", 1),
