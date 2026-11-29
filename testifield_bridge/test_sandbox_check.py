@@ -219,5 +219,49 @@ class GratuityCheck(unittest.TestCase):
         self.assertNotIn("EMP-9", text)
 
 
+@unittest.skipIf(REAL, "runs without a site")
+class OwnDocumentsOnly(unittest.TestCase):
+    """The cancel and the box-up clean-up touch only the check's own records (#226)."""
+    def setUp(self):
+        self.f = _stub()
+        sys.modules.pop("testifield_bridge.sandbox_check", None)
+        self.sc = importlib.import_module("testifield_bridge.sandbox_check")
+        self.cancelled = []
+        test = self
+
+        class Doc(types.SimpleNamespace):
+            def cancel(self):
+                test.cancelled.append(self.name)
+        self.Doc = Doc
+
+    def doc(self, **kw):
+        base = dict(name="GRA-1", tf_ref=self.sc.TF_REF_PREFIX + "abc", tf_user=self.sc.TF_USER,
+                    company=self.sc.COMPANY, flags=types.SimpleNamespace())
+        base.update(kw)
+        d = self.Doc(**base)
+        self.f.get_doc = lambda dt, name: d
+        return d
+
+    def test_the_cancel_cancels_the_check_own_gratuity(self):
+        self.doc()
+        self.sc._cancel("GRA-1")
+        self.assertEqual(self.cancelled, ["GRA-1"])
+
+    def test_the_cancel_refuses_a_gratuity_that_is_not_the_check_own(self):
+        for kw in ({"tf_user": "asha"}, {"company": "Some Client Ltd"}, {"tf_ref": "gr:1"}, {"tf_ref": None}):
+            self.cancelled.clear()
+            self.doc(**kw)
+            with self.assertRaisesRegex(Exception, "not the check's own"):
+                self.sc._cancel("GRA-1")
+            self.assertEqual(self.cancelled, [], kw)
+
+    def test_disable_test_user_disables_the_check_user_and_commits(self):
+        seen = []
+        self.sc._disable = lambda user: seen.append(user)
+        self.sc.disable_test_user()
+        self.assertEqual(seen, [self.sc.HR_MANAGER])
+        self.assertIn(("commit",), self.f.log)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -57,3 +57,6 @@ Gratuity submit path on a sandbox:
 It runs only where the site's own config has `tf_sandbox: 1`, which testifield's
 `site-setup.sh` sets where `TF_SANDBOX=1`. It makes a test employee and the salary data a gratuity needs, all named
 "TF Sandbox …". testifield's `ops/erpnext/gratuity-check.sh` runs it on the box.
+`sandbox_check.disable_test_user` disables its HR Manager test user, which testifield's
+`site-setup.sh` runs on every sandbox box-up. The check cancels only its own gratuities:
+its `tf_ref` prefix, its `tf_user` and the sandbox company.
