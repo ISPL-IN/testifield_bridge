@@ -80,7 +80,9 @@ def setup_hr(sandbox=0):
             try:
                 out[key] = make()
                 frappe.db.commit()      # each fixture that succeeds stands, whatever the next one does
-            except Exception as e:
+            except frappe.ValidationError as e:
+                # a fixture the site refuses (MandatoryError and the like) is reported; anything
+                # else (a permission, a programming error) still stops the set-up, as it should
                 frappe.db.rollback()
                 out[key] = f"not made: {type(e).__name__}: {str(e)[:200]}"
     else:
@@ -174,7 +176,10 @@ def ensure_fixed_term_gratuity_rule():
     rule.minimum_year_for_gratuity = 1
     if not rule.get("applicable_earnings_component"):
         # Frappe HR requires the earnings it is computed on; the standard rule names none
-        if not frappe.db.exists("Salary Component", SANDBOX_EARNING["salary_component"]):
+        existing = frappe.db.get_value("Salary Component", SANDBOX_EARNING["salary_component"], "type")
+        if existing and existing != "Earning":
+            return f"not made: {SANDBOX_EARNING['salary_component']} exists as a {existing}, not an Earning; a gratuity is computed on earnings"
+        if not existing:
             basic = frappe.new_doc("Salary Component")
             basic.update(SANDBOX_EARNING)
             basic.flags.ignore_permissions = True

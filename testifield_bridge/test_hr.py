@@ -75,6 +75,7 @@ def _stub_frappe():
     f = types.ModuleType("frappe")
     f.PermissionError = type("PermissionError", (_Throw,), {})
     f.DuplicateEntryError = type("DuplicateEntryError", (Exception,), {})
+    f.ValidationError = type("ValidationError", (_Throw,), {})
     f.whitelist = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda fn: fn))
     f._ = lambda s: s
 
@@ -362,13 +363,32 @@ class HrBridge(unittest.TestCase):
         self.assertEqual([r.salary_component for r in rule["applicable_earnings_component"]], ["Basic"])
         self.assertEqual(self.store.docs[("Salary Component", "Salary Component-2")]["type"], "Earning")
 
+    def test_a_basic_that_is_not_an_earning_is_never_used_for_the_gratuity_rule(self):
+        std = self.frappe.new_doc("Gratuity Rule"); std.update({"name": "Indian Standard Gratuity Rule"}); std.insert()
+        self.frappe.copy_doc = lambda d: _Doc(d.doctype, self.store, **{k: v for k, v in d.items() if k != "name"})
+        real = self.frappe.db.get_value
+        self.frappe.db.get_value = lambda dt, f, fields=None, as_dict=False: "Deduction" if dt == "Salary Component" else real(dt, f, fields, as_dict)
+        self.assertIn("exists as a Deduction", self.hr.ensure_fixed_term_gratuity_rule())
+        self.assertNotIn(("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE), self.store.docs)
+
+    def test_a_fixture_error_that_is_not_a_validation_still_stops_the_set_up(self):
+        settings = self.frappe.new_doc("HR Settings")
+        settings.meta = types.SimpleNamespace(has_field=lambda f: True)
+        self.frappe.get_single = lambda dt: settings
+        self.hr.ensure_hr_custom_fields = lambda **k: []
+        def denied():
+            raise self.frappe.PermissionError("not permitted")
+        self.hr.ensure_fixed_term_gratuity_rule = denied
+        with self.assertRaises(self.frappe.PermissionError):
+            self.hr.setup_hr(sandbox=1)
+
     def test_a_sandbox_fixture_that_fails_is_reported_and_the_set_up_goes_on(self):
         settings = self.frappe.new_doc("HR Settings")
         settings.meta = types.SimpleNamespace(has_field=lambda f: True)
         self.frappe.get_single = lambda dt: settings
         self.hr.ensure_hr_custom_fields = lambda **k: []
         def refused():
-            raise type("MandatoryError", (Exception,), {})("[Gratuity Rule]: applicable_earnings_component")
+            raise type("MandatoryError", (self.frappe.ValidationError,), {})("[Gratuity Rule]: applicable_earnings_component")
         self.hr.ensure_fixed_term_gratuity_rule = refused
         self.frappe.db.rollback = lambda: (self.store.rolled_back.append(True), self.store.events.append(("rollback",)))
         out = self.hr.setup_hr(sandbox=1)
