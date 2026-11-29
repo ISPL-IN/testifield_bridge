@@ -255,6 +255,15 @@ class OwnDocumentsOnly(unittest.TestCase):
                 self.sc._cancel("GRA-1")
             self.assertEqual(self.cancelled, [], kw)
 
+    def test_disable_test_user_does_nothing_on_a_site_that_is_not_a_sandbox(self):
+        # a public entry point: gated like the check itself (PR 230 review)
+        seen = []
+        self.sc._disable = lambda user: seen.append(user)
+        for conf in ({}, {"tf_sandbox": 0}):
+            self.f.conf = conf
+            self.sc.disable_test_user()
+        self.assertEqual(seen, [])
+
     def test_disable_test_user_disables_the_check_user_and_commits(self):
         seen = []
         self.sc._disable = lambda user: seen.append(user)

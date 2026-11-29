@@ -243,7 +243,10 @@ def _enable(user):
 def disable_test_user():
     """box-up (site-setup.sh) runs this on every sandbox run, so a check killed while its HR
     Manager user was enabled leaves it enabled until the next box-up at most (#226). A disabled
-    user cannot have its password reset in Frappe, so it cannot sign in."""
+    user cannot have its password reset in Frappe, so it cannot sign in. Only on a site whose
+    own config says it is a sandbox, like the check itself (testifield#230 review)."""
+    if frappe.conf.get("tf_sandbox") != 1:
+        return
     _disable(HR_MANAGER)
     frappe.db.commit()
 
