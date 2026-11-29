@@ -47,11 +47,19 @@ def gratuity_submit_check(sandbox=0):
     # site-setup.sh sets tf_sandbox only where .env says TF_SANDBOX=1
     if frappe.conf.get("tf_sandbox") != 1:
         frappe.throw("this site's config has no tf_sandbox: 1, so it is not a sandbox: nothing is made")
-    # and a site that holds any company but the sandbox's is not one, whatever its config says
-    others = [c for c in frappe.get_all("Company", pluck="name") if c != COMPANY]
-    if others:
-        frappe.throw(f"this site holds other companies ({', '.join(sorted(others))}): not a sandbox, nothing is made")
+    # and the site holds the sandbox's company and no other, whatever its config says
+    companies = frappe.get_all("Company", pluck="name")
+    if companies != [COMPANY]:
+        others = sorted(c for c in companies if c != COMPANY)
+        frappe.throw(f"this site holds {', '.join(others) or 'no company'}"
+                     f"{'' if COMPANY in companies else ' and not ' + COMPANY}: not a sandbox, nothing is made")
     frappe.set_user("Administrator")
+    # what a run killed half-way left behind is put right first: the HR Manager user disabled,
+    # and any of the check's own gratuities still submitted cancelled (never deleted)
+    _disable(HR_MANAGER)
+    for left in frappe.get_all("Gratuity", filters={"tf_ref": ["like", TF_REF_PREFIX + "%"], "docstatus": 1}, pluck="name"):
+        _cancel(left)
+    frappe.db.commit()
     out = {}
     fx = _fixtures()
     hr_manager = HR_MANAGER
