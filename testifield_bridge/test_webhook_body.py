@@ -2,7 +2,7 @@
 modified time or tf_ref holds. Rendered with Jinja's sandbox, as Frappe
 renders webhook_json; needs only jinja2 (no site):
 
-    python3 -m unittest testifield_bridge.test_webhook_body
+    python3 -B -m unittest testifield_bridge.test_webhook_body
 """
 import json
 import unittest

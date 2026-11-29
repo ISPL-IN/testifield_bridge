@@ -1,5 +1,5 @@
-"""python3 -I -m unittest discover -s .github/scripts"""
-import json, os, subprocess, sys, tempfile, unittest
+"""python3 -B -I -m unittest discover -s .github/scripts"""
+import json, os, re, subprocess, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from release_decision import decide
@@ -94,6 +94,24 @@ class Script(unittest.TestCase):
         r = self.run_it([])
         self.assertEqual((r.returncode, r.stdout), (1, ""))
         self.assertIn("not released: inovitsolutions has not approved", r.stderr)
+
+
+class Workflow(unittest.TestCase):
+    """tag-release.yml runs main's decision script, from a checkout pinned to a commit (#216)."""
+    def setUp(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "workflows", "tag-release.yml")) as f:
+            self.yml = f.read()
+
+    def test_the_checkout_is_the_base_commit_not_the_pull_request(self):
+        # a release PR that edits release_decision.py must not decide its own release with the edit
+        self.assertRegex(self.yml, r"ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}")
+
+    def test_every_action_is_pinned_to_a_full_commit(self):
+        uses = re.findall(r"uses: (\S+)", self.yml)
+        self.assertTrue(uses)
+        for u in uses:
+            self.assertRegex(u, r"@[0-9a-f]{40}$", u)
 
 
 if __name__ == "__main__":

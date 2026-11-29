@@ -2,7 +2,7 @@
 frappe module records what hr.py asks of it. Only installed when the real
 frappe cannot be imported, so bench run-tests on a site is unaffected.
 
-    python3 -m unittest testifield_bridge.test_hr
+    python3 -B -m unittest testifield_bridge.test_hr
 """
 import sys
 import types
@@ -361,7 +361,7 @@ class HrBridge(unittest.TestCase):
     def test_the_fixed_term_rule_is_built_on_basic_when_the_standard_rule_names_no_earnings(self):
         std = self.frappe.new_doc("Gratuity Rule"); std.update({"name": "Indian Standard Gratuity Rule", "minimum_year_for_gratuity": 5}); std.insert()
         self.frappe.copy_doc = lambda d: _Doc(d.doctype, self.store, **{k: v for k, v in d.items() if k != "name"})
-        self.assertEqual(self.hr.ensure_fixed_term_gratuity_rule(), "made")
+        self.assertEqual(self.hr.ensure_fixed_term_gratuity_rule(sandbox=1), "made")
         rule = self.store.docs[("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE)]
         self.assertEqual(rule["minimum_year_for_gratuity"], 1)
         self.assertEqual([r.salary_component for r in rule["applicable_earnings_component"]], ["Basic"])
@@ -371,8 +371,9 @@ class HrBridge(unittest.TestCase):
         std = self.frappe.new_doc("Gratuity Rule"); std.update({"name": "Indian Standard Gratuity Rule"}); std.insert()
         self.frappe.copy_doc = lambda d: _Doc(d.doctype, self.store, **{k: v for k, v in d.items() if k != "name"})
         real = self.frappe.db.get_value
+        basic = {"statistical_component": 0, "depends_on_payment_days": 1, **basic} if basic else basic
         self.frappe.db.get_value = lambda dt, f, fields=None, as_dict=False: (types.SimpleNamespace(**basic) if basic else None) if dt == "Salary Component" else real(dt, f, fields, as_dict)
-        return self.hr.ensure_fixed_term_gratuity_rule()
+        return self.hr.ensure_fixed_term_gratuity_rule(sandbox=1)
 
     def test_a_basic_this_fixture_did_not_make_is_never_used_for_the_gratuity_rule(self):
         own = {k: self.hr.SANDBOX_EARNING[k] for k in ("type", "salary_component_abbr", "description")}
@@ -400,6 +401,21 @@ class HrBridge(unittest.TestCase):
             self.assertIn("this fixture did not make", self._rule_with_existing_basic(basic), basic)
             self.assertNotIn(("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE), self.store.docs)
 
+    def test_the_gratuity_rule_is_made_only_on_a_sandbox_even_when_called_directly(self):
+        # setup_hr's sandbox gate is not the only guard: the function refuses by itself (#216)
+        std = self.frappe.new_doc("Gratuity Rule"); std.update({"name": "Indian Standard Gratuity Rule"}); std.insert()
+        for call in (lambda: self.hr.ensure_fixed_term_gratuity_rule(), lambda: self.hr.ensure_fixed_term_gratuity_rule(sandbox=0)):
+            self.assertIn("not a sandbox", call())
+        self.assertNotIn(("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE), self.store.docs)
+        self.assertFalse([e for e in self.store.events if e[0] == "insert" and e[1] == "Salary Component"])
+
+    def test_a_basic_that_is_statistical_or_not_paid_by_payment_days_is_refused(self):
+        stock = {"type": "Earning", "salary_component_abbr": "B", "description": "Basic", "disabled": 0, "amount_based_on_formula": 0}
+        for basic in ({**stock, "statistical_component": 1}, {**stock, "depends_on_payment_days": 0}):
+            self.setUp()
+            self.assertIn("this fixture did not make", self._rule_with_existing_basic(basic), basic)
+            self.assertNotIn(("Gratuity Rule", self.hr.FIXED_TERM_GRATUITY_RULE), self.store.docs)
+
     def test_the_fixture_own_basic_is_reused(self):
         own = {**{k: self.hr.SANDBOX_EARNING[k] for k in ("type", "salary_component_abbr", "description")}, "disabled": 0, "amount_based_on_formula": 0}
         self.assertEqual(self._rule_with_existing_basic(own), "made")
@@ -411,7 +427,7 @@ class HrBridge(unittest.TestCase):
         settings.meta = types.SimpleNamespace(has_field=lambda f: True)
         self.frappe.get_single = lambda dt: settings
         self.hr.ensure_hr_custom_fields = lambda **k: []
-        def denied():
+        def denied(**k):
             raise self.frappe.PermissionError("not permitted")
         self.hr.ensure_fixed_term_gratuity_rule = denied
         with self.assertRaises(self.frappe.PermissionError):
@@ -422,7 +438,7 @@ class HrBridge(unittest.TestCase):
         settings.meta = types.SimpleNamespace(has_field=lambda f: True)
         self.frappe.get_single = lambda dt: settings
         self.hr.ensure_hr_custom_fields = lambda **k: []
-        def refused():
+        def refused(**k):
             raise type("MandatoryError", (self.frappe.ValidationError,), {})("[Gratuity Rule]: applicable_earnings_component")
         self.hr.ensure_fixed_term_gratuity_rule = refused
         self.frappe.db.rollback = lambda: (self.store.rolled_back.append(True), self.store.events.append(("rollback",)))
