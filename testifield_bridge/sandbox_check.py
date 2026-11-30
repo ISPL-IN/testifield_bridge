@@ -252,7 +252,8 @@ def disable_test_user():
 
 
 def _disable(user):
-    """Disabled between checks: no password and disabled, so nobody can reset one and sign in."""
+    """Disabled between checks. The user is made without a password, and Frappe does not reset
+    the password of a disabled user, so nobody can sign in as it."""
     if not frappe.db.exists("User", user):
         return
     u = frappe.get_doc("User", user)
@@ -299,6 +300,8 @@ def _load(name):
 
 def _cancel(name):
     """Only the check's own gratuity: its tf_ref prefix, its tf_user and the sandbox company (#226)."""
+    if frappe.conf.get("tf_sandbox") != 1:      # itself too, not only its callers (#231)
+        frappe.throw("this site's config has no tf_sandbox: 1, so it is not a sandbox: nothing is cancelled")
     doc = frappe.get_doc("Gratuity", name)
     if not (str(doc.tf_ref or "").startswith(TF_REF_PREFIX) and doc.tf_user == TF_USER and doc.company == COMPANY):
         frappe.throw(f"Gratuity {name} is not the check's own: it is not cancelled")

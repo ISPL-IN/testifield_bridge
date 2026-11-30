@@ -247,6 +247,15 @@ class OwnDocumentsOnly(unittest.TestCase):
         self.sc._cancel("GRA-1")
         self.assertEqual(self.cancelled, ["GRA-1"])
 
+    def test_the_cancel_refuses_on_a_site_that_is_not_a_sandbox_even_the_check_own(self):
+        # it re-checks the site's own config, not only its callers (#231)
+        for conf in ({}, {"tf_sandbox": 0}):
+            self.f.conf = conf
+            self.doc()
+            with self.assertRaisesRegex(Exception, "not a sandbox"):
+                self.sc._cancel("GRA-1")
+        self.assertEqual(self.cancelled, [])
+
     def test_the_cancel_refuses_a_gratuity_that_is_not_the_check_own(self):
         for kw in ({"tf_user": "asha"}, {"company": "Some Client Ltd"}, {"tf_ref": "gr:1"}, {"tf_ref": None}):
             self.cancelled.clear()
