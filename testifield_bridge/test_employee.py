@@ -289,6 +289,39 @@ class Employee(unittest.TestCase):
             with self.assertRaises(_Throw):
                 self.upsert(tf_user=bad)
 
+    def test_a_change_whose_comment_fails_is_rolled_back(self):
+        # the comment naming the actor is the audit row: a change never lands without it (PR 289 review)
+        self.upsert()
+        commits = self.store.commits
+        real = self.f.get_doc
+        def failing_comment(dt, name):
+            d = real(dt, name)
+            def add_comment(*a):
+                raise RuntimeError("db gone")
+            d.add_comment = add_comment
+            return d
+        self.f.get_doc = failing_comment
+        with self.assertRaises(RuntimeError):
+            self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"})
+        self.assertEqual(self.store.rollbacks, 1)
+        self.assertEqual(self.store.commits, commits)
+
+    def test_a_create_that_fails_after_the_insert_is_rolled_back(self):
+        real = self.f.new_doc
+        def failing(dt):
+            d = real(dt)
+            ins = d.insert
+            def insert():
+                ins()
+                raise RuntimeError("hook failed")
+            d.insert = insert
+            return d
+        self.f.new_doc = failing
+        with self.assertRaises(RuntimeError):
+            self.upsert()
+        self.assertEqual(self.store.rollbacks, 1)
+        self.assertEqual(self.store.commits, 0)
+
     def test_a_change_to_an_employee_testifield_hr_may_not_read_is_refused(self):
         self.upsert()
         self.store.unreadable.add("HR-EMP-00001")

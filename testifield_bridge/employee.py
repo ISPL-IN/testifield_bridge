@@ -135,6 +135,9 @@ def _make(tf_ref, tf_user, fields):
             raise
         hr._readable("Employee", name, "employee")
         return {"employee": name, "created": False}
+    except Exception:
+        frappe.db.rollback()    # any other failure, outside a web request too, leaves nothing behind
+        raise
     frappe.db.commit()          # before the lock goes: the next caller must see this row
     return {"employee": new.name, "created": True}
 
@@ -164,7 +167,12 @@ def _change(name, tf_user, fields, expected):
     # only the three fields change, and first_name is never emptied: an Employee HR has not yet
     # completed (gender, date of birth) still takes a change of trade or category
     doc.flags.ignore_mandatory = True
-    doc.save()                  # Frappe's own Version row is the change log on this side
-    doc.add_comment("Info", f"changed by Testifield ({', '.join(changed)}) by {tf_user}")
+    # the comment naming the actor is the audit row: the change lands with it or not at all
+    try:
+        doc.save()              # Frappe's own Version row is the change log on this side
+        doc.add_comment("Info", f"changed by Testifield ({', '.join(changed)}) by {tf_user}")
+    except Exception:
+        frappe.db.rollback()
+        raise
     frappe.db.commit()
     return {"employee": name, "created": False, "changed": changed}
