@@ -5,8 +5,8 @@
    an email as a record's key cannot be de-named; the class is overridden in hooks.py.
 2. dename_applicant clears exactly the named personal fields of an applicant's
    recruitment documents once its retention date has passed. It cancels nothing and
-   deletes no document. The CV files are kept until Ashish decides on removing them
-   (an exception to "nothing hard-deleted", put to him by hr, 30 Nov).
+   deletes no document. The CV files and the change history are kept: Ashish decided on
+   30 Nov to delete nothing, "nothing hard-deleted" holding here too.
 """
 import frappe
 from frappe import _
@@ -107,9 +107,9 @@ def dename_applicant(job_applicant, tf_ref, tf_user):
             frappe.get_doc(dt, name).add_comment("Info", stamp)
             changed += 1
         out[dt] = changed
-    # what still holds the person and is not removed until Ashish decides, counted so the result
-    # never reads as complete: the CV files, and the change history Frappe keeps (Interview and
-    # Interview Feedback track changes, so an earlier summary or feedback text can be in a Version)
+    # what still holds the person and is kept (Ashish, 30 Nov: delete nothing), counted so the
+    # result never reads as complete: the CV files, and the change history Frappe keeps (Interview
+    # and Interview Feedback track changes, so an earlier summary or feedback text is in a Version)
     every = [n for names in targets.values() for n in names]
     out["files_kept"] = len(frappe.get_all("File", filters={
         "attached_to_doctype": ["in", list(targets)], "attached_to_name": ["in", every]}, pluck="name"))

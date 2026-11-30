@@ -71,4 +71,4 @@ On a site with Frappe HR (testifield#257):
   - It cancels nothing and deletes no document.
   - Each document it touches gets an Info comment holding no personal value.
   - It refuses the whole call if `testifield-hr` may not read any document it would write, or if it cannot tell whether the applicant joined.
-  - The CV files and the change history Frappe keeps (Version rows) are kept, and counted, until a decision on removing them.
+  - The CV files and the change history Frappe keeps (Version rows) are kept and counted: Ashish decided on 30 Nov to delete nothing.
