@@ -10,7 +10,6 @@ import datetime
 import hashlib
 import json
 import re
-import unicodedata
 
 import frappe
 from frappe import _
@@ -38,7 +37,7 @@ def _values(fields):
     for k in MASTERED:
         if k in out:
             v = out[k].strip() if k == "first_name" else out[k]
-            if len(v) > 140 or any(_unsafe(c) for c in v):
+            if len(v) > 140 or any(hr.unsafe_char(c) for c in v):
                 frappe.throw(_("{0} must be at most 140 characters, without control characters or < >").format(k))
             if k == "first_name" and not v:
                 frappe.throw(_("first_name may not be blank"))
@@ -51,16 +50,6 @@ def _values(fields):
         except ValueError:
             frappe.throw(_("date_of_joining must be a date, YYYY-MM-DD"))
     return out
-
-
-# Devanagari and the other Indic scripts need the zero-width joiner and non-joiner in some words
-JOINERS = {"\u200c", "\u200d"}
-
-
-def _unsafe(c):
-    """A control or format character (C0, C1, a bidi override, a zero-width space), other than the
-    two joiners Indic text needs, or markup: a name shown reordered or spoofed (PR 289 review)."""
-    return c in "<>" or (unicodedata.category(c) in ("Cc", "Cf") and c not in JOINERS)
 
 
 def _missing(doc):
@@ -109,7 +98,10 @@ def upsert_employee(tf_ref, tf_user, fields, expected=None):
     try:
         name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name", for_update=True)
         if expected is None:
-            return {"employee": name, "created": False} if name else _make(tf_ref, tf_user, fields)
+            if not name:
+                return _make(tf_ref, tf_user, fields)
+            hr._readable("Employee", name, "employee")      # a found id is checked as a change checks it
+            return {"employee": name, "created": False}
         if not name:
             frappe.throw(_("no Employee carries tf_ref {0}: nothing to change").format(tf_ref))
         return _change(name, tf_user, fields, expected)
@@ -141,6 +133,7 @@ def _make(tf_ref, tf_user, fields):
         name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name")
         if not name:
             raise
+        hr._readable("Employee", name, "employee")
         return {"employee": name, "created": False}
     frappe.db.commit()          # before the lock goes: the next caller must see this row
     return {"employee": new.name, "created": True}
@@ -163,7 +156,7 @@ def _change(name, tf_user, fields, expected):
                      EmployeeConflict)
     changed = sorted(f for f in fields if now[f] != fields[f])
     doc.update({f: fields[f] for f in changed})
-    doc.tf_user = tf_user
+    # tf_user stays who made the Employee; who changed it is the comment, as dename_applicant's is
     unset = _missing(doc)
     if unset:
         frappe.throw(_("Employee {0} is missing {1}: HR completes it in Desk first").format(name, unset))
@@ -172,5 +165,6 @@ def _change(name, tf_user, fields, expected):
     # completed (gender, date of birth) still takes a change of trade or category
     doc.flags.ignore_mandatory = True
     doc.save()                  # Frappe's own Version row is the change log on this side
+    doc.add_comment("Info", f"changed by Testifield ({', '.join(changed)}) by {tf_user}")
     frappe.db.commit()
     return {"employee": name, "created": False, "changed": changed}

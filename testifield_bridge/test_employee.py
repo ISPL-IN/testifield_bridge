@@ -26,7 +26,7 @@ def _stub():
         raise (exc or _Throw)(msg)
     f.throw = throw
     f.session = types.SimpleNamespace(user="testifield-hr@erp.internal")
-    store = types.SimpleNamespace(rows={}, locks=[], commits=0, rollbacks=0, unreadable=set(), inserted=[], saved=[],
+    store = types.SimpleNamespace(comments=[], rows={}, locks=[], commits=0, rollbacks=0, unreadable=set(), inserted=[], saved=[],
                                   reqd=list(REQD), tf_ref_unique=True, n=0)
     f.store = store
 
@@ -81,6 +81,8 @@ def _stub():
             store.rows[self.name] = self._values()
             store.inserted.append((self.name, dict(vars(self.flags))))
             return self
+        def add_comment(self, kind, text):
+            store.comments.append((self.name, kind, text))
         def save(self):
             store.rows[self.name] = self._values()
             store.saved.append((self.name, dict(vars(self.flags))))
@@ -191,7 +193,9 @@ class Employee(unittest.TestCase):
         for bad in ({"first_name": "   "}, {"first_name": "a" * 141}, {"first_name": "Ram<b>"}, {"tf_trade": "Line\nman"},
                     {"tf_category": "x" * 141}, {"date_of_joining": "1 Dec 2026"}, {"date_of_joining": "2026-13-01"},
                     # a C1 control, a right-to-left override, a zero-width joiner: a name shown reordered or spoofed
-                    {"first_name": "Ra\u0085m"}, {"first_name": "Ram\u202eesh"}, {"tf_trade": "Line\u200bman"}):
+                    {"first_name": "Ra\u0085m"}, {"first_name": "Ram\u202eesh"}, {"tf_trade": "Line\u200bman"},
+                    # a line or paragraph separator: a second line in Desk and in a letter
+                    {"first_name": "Ram\u2028esh"}, {"tf_category": "a\u2029b"}):
             with self.assertRaises(_Throw, msg=bad):
                 self.upsert(fields={**NEW, **bad})
         self.assertEqual(self.store.rows, {})
@@ -266,6 +270,24 @@ class Employee(unittest.TestCase):
             self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_category": "skilled"})
         with self.assertRaisesRegex(_Throw, "no Employee"):
             self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"}, tf_ref="worker:99")
+
+    def test_a_repeat_never_returns_an_employee_testifield_hr_may_not_read(self):
+        # the found id is checked as a change checks it (PR 289 review)
+        self.upsert()
+        self.store.unreadable.add("HR-EMP-00001")
+        with self.assertRaises(self.f.PermissionError):
+            self.upsert()
+
+    def test_tf_user_stays_the_creator_and_a_change_names_its_actor_in_a_comment(self):
+        self.upsert()
+        self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"}, tf_user="person:9")
+        self.assertEqual(self.store.rows["HR-EMP-00001"]["tf_user"], "person:7")
+        self.assertEqual(self.store.comments, [("HR-EMP-00001", "Info", "changed by Testifield (tf_trade) by person:9")])
+
+    def test_tf_user_refuses_what_a_name_refuses(self):
+        for bad in ("person:\u0085", "person\u202e7", "person\u20287"):
+            with self.assertRaises(_Throw):
+                self.upsert(tf_user=bad)
 
     def test_a_change_to_an_employee_testifield_hr_may_not_read_is_refused(self):
         self.upsert()

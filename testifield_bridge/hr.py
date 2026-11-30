@@ -299,6 +299,18 @@ def _caller_is_hr_user():
         frappe.throw(_("Only {0} may call this method").format(HR_USER), frappe.PermissionError)
 
 
+# Devanagari and the other Indic scripts need the zero-width joiner and non-joiner in some words
+JOINERS = {"\u200c", "\u200d"}
+
+
+def unsafe_char(c):
+    """A character no name, trade or Testifield user may hold: a control or format character (C0,
+    C1, a bidi override, a zero-width space), a line or paragraph separator, or markup; only the
+    two joiners Indic text needs pass (PR 289 reviews)."""
+    import unicodedata
+    return c in "<>" or (unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") and c not in JOINERS)
+
+
 def _ref(value, what):
     """A non-empty string: a list or a dict would be read as a filter by the lookups."""
     if not isinstance(value, str) or not value.strip():

@@ -61,7 +61,7 @@ def _tf_user(value):
     """The Testifield user named in the comment on five documents: the length of the field
     that holds it (140), no control character and no markup (PR 269 review)."""
     hr._ref(value, "tf_user")
-    if len(value) > 140 or any(ord(c) < 32 or ord(c) == 127 or c in "<>" for c in value):
+    if len(value) > 140 or any(hr.unsafe_char(c) for c in value):
         frappe.throw(_("tf_user must be at most 140 characters, without control characters or < >"))
     return value
 
