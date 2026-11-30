@@ -26,12 +26,15 @@ def _stub():
         raise (exc or _Throw)(msg)
     f.throw = throw
     f.session = types.SimpleNamespace(user="testifield-hr@erp.internal")
-    store = types.SimpleNamespace(comments=[], rows={}, locks=[], commits=0, rollbacks=0, unreadable=set(), inserted=[], saved=[],
+    store = types.SimpleNamespace(comments=[], rows={}, locks=[], commits=0, rollbacks=0, unreadable=set(), unwritable=set(), inserted=[], saved=[], set_values=[],
                                   reqd=list(REQD), tf_ref_unique=True, n=0)
     f.store = store
 
+    store.locked_rows = []
     def get_value(dt, filters, fields, as_dict=False, for_update=False):
         assert dt == "Employee"
+        if for_update and not isinstance(filters, dict):
+            store.locked_rows.append(filters)
         if isinstance(filters, dict):
             name = next((n for n, r in store.rows.items() if r.get("tf_ref") == filters["tf_ref"]), None)
             if name is None:
@@ -50,7 +53,10 @@ def _stub():
         store.commits += 1
     def rollback():
         store.rollbacks += 1
-    f.db = types.SimpleNamespace(get_value=get_value, sql=sql, commit=commit, rollback=rollback)
+    def set_value(dt, name, values, update_modified=True):
+        store.rows[name].update(values)
+        store.set_values.append((name, dict(values)))
+    f.db = types.SimpleNamespace(get_value=get_value, sql=sql, commit=commit, rollback=rollback, set_value=set_value)
 
     class Doc:
         def __init__(self, dt, name=None):
@@ -96,7 +102,7 @@ def _stub():
         return types.SimpleNamespace(fields=fields,
                                      get_field=lambda fn: types.SimpleNamespace(unique=store.tf_ref_unique) if fn == "tf_ref" else None)
     f.get_meta = get_meta
-    f.has_permission = lambda dt, ptype, doc=None, user=None: doc not in store.unreadable
+    f.has_permission = lambda dt, ptype, doc=None, user=None: doc not in store.unreadable and not (ptype == "write" and doc in store.unwritable)
     utils = types.ModuleType("frappe.utils")
     utils.today = lambda: "2026-12-01"
     utils.getdate = lambda v: v if not isinstance(v, str) else __import__("datetime").date.fromisoformat(v)
@@ -171,11 +177,6 @@ class Employee(unittest.TestCase):
 
     def test_a_conditionally_mandatory_field_is_checked_as_frappe_checks_it(self):
         # ignore_mandatory skips mandatory_depends_on too: Frappe's own check is asked first (PR 289 review)
-        self.upsert()
-        self.store.rows["HR-EMP-00001"]["status"] = "Left"          # relieving_date now required
-        with self.assertRaisesRegex(_Throw, "relieving_date"):
-            self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"})
-        self.assertEqual(self.store.rows["HR-EMP-00001"]["tf_trade"], "Lineman")
         with self.assertRaisesRegex(_Throw, "relieving_date"):
             self._make_left()          # a new Employee a site customisation makes Left
 
@@ -247,22 +248,48 @@ class Employee(unittest.TestCase):
         self.assertEqual((self.store.rows["HR-EMP-00001"]["first_name"], self.store.rows["HR-EMP-00001"]["tf_trade"]),
                          ("R. Kumar", "Lineman"), "nothing written")
 
-    def test_a_change_before_hr_has_entered_gender_and_date_of_birth_still_saves_but_never_blanks_the_name(self):
+    def test_a_change_writes_the_fields_only_with_no_save_hooks_and_no_version_row(self):
+        # a full save would re-grant a linked Desk user's role and keep the old name in a Version
+        # row, out of Testifield's erasure (PR 289 review): set_value writes the fields, and the
+        # Info comment, naming fields and actor only, is the change log
         self.upsert()
-        self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"})
-        (name, flags), = self.store.saved
-        self.assertTrue(flags.get("ignore_mandatory"))
+        self.store.rows["HR-EMP-00001"].update(middle_name="", last_name="Rao")
+        self.upsert(fields={"first_name": "Suresh", "tf_trade": "Foreman"}, expected={"first_name": "Ramesh Kumar", "tf_trade": "Lineman"})
+        self.assertEqual(self.store.saved, [], "no full save")
+        (name, values), = self.store.set_values
+        self.assertEqual(values, {"first_name": "Suresh", "tf_trade": "Foreman", "employee_name": "Suresh Rao"})
+        self.assertNotIn("Ramesh", repr(self.store.comments))
         with self.assertRaisesRegex(_Throw, "first_name"):
-            self.upsert(fields={"first_name": ""}, expected={"first_name": "Ramesh Kumar"})
-        self.assertEqual(self.store.rows["HR-EMP-00001"]["first_name"], "Ramesh Kumar")
+            self.upsert(fields={"first_name": ""}, expected={"first_name": "Suresh"})
+        self.assertEqual(self.store.rows["HR-EMP-00001"]["first_name"], "Suresh", "a blank name writes nothing")
 
     def test_a_retried_change_is_a_no_op(self):
         self.upsert()
         self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"})
-        saves = len(self.store.saved)
+        writes = len(self.store.set_values)
         out = self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"})
         self.assertEqual(out["changed"], [])
-        self.assertEqual(len(self.store.saved), saves)
+        self.assertEqual(len(self.store.set_values), writes)
+
+    def test_a_change_needs_write_permission_not_only_read(self):
+        # it writes past permissions, so testifield-hr must hold write on that Employee (PR 289 review)
+        self.upsert()
+        self.store.unwritable.add("HR-EMP-00001")
+        with self.assertRaises(self.f.PermissionError):
+            self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"})
+        self.assertEqual(self.store.rows["HR-EMP-00001"]["tf_trade"], "Lineman")
+
+    def test_expected_is_trimmed_as_the_name_is(self):
+        # a stray space in what Testifield last saw is no Desk edit (PR 289 review)
+        self.upsert()
+        out = self.upsert(fields={"first_name": "Suresh"}, expected={"first_name": " Ramesh Kumar "})
+        self.assertEqual(out["changed"], ["first_name"])
+
+    def test_the_two_directional_marks_pass_and_the_overrides_do_not(self):
+        # Urdu and Arabic names may carry LRM or RLM; the overrides and isolates stay refused (PR 289 review)
+        self.upsert(fields={**NEW, "first_name": "\u0645\u062d\u0645\u062f\u200f Khan"})
+        with self.assertRaises(_Throw):
+            self.upsert(fields={**NEW, "first_name": "Khan\u2066x"}, tf_ref="worker:iso")
 
     def test_a_change_needs_expected_for_every_field_it_sends_and_an_employee_to_change(self):
         self.upsert()
@@ -283,6 +310,7 @@ class Employee(unittest.TestCase):
         self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"}, tf_user="person:9")
         self.assertEqual(self.store.rows["HR-EMP-00001"]["tf_user"], "person:7")
         self.assertEqual(self.store.comments, [("HR-EMP-00001", "Info", "changed by Testifield (tf_trade) by person:9")])
+        self.assertTrue(self.store.locked_rows, "the Employee row is read for update")
 
     def test_tf_user_refuses_what_a_name_refuses(self):
         for bad in ("person:\u0085", "person\u202e7", "person\u20287"):

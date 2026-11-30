@@ -73,6 +73,7 @@ On a site with Frappe HR (testifield#278; Testifield's spec `finance-core-bridge
   - **Change.** With `expected` (the values Testifield last saw), it changes only `first_name`, `tf_trade` and `tf_category`.
     - If Desk changed one of them since, it writes nothing and raises `EmployeeConflict`, naming the fields only.
     - A retried change is a no-op.
+    - It needs write permission on the Employee, reads the row for update, and writes the fields with `set_value`: no full save, so no Employee hooks (a linked Desk user's roles are left alone) and no Version row keeping an earlier name. An Info comment naming the fields and the actor is the change log.
 - `tf_trade` and `tf_category` are custom fields on Employee, read-only in Desk.
 - No error names a person or a value.
 

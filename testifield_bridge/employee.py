@@ -148,9 +148,14 @@ def _change(name, tf_user, fields, expected):
         frappe.throw(_("{0} is set by Testifield only when the Employee is made").format(once))
     if set(expected) != set(fields):
         frappe.throw(_("a change names in expected exactly the fields it sends"))
+    if "first_name" in expected:
+        expected = {**expected, "first_name": expected["first_name"].strip()}   # as the name is (PR 289 review)
     hr._readable("Employee", name, "employee")
-    doc = frappe.get_doc("Employee", name)
-    now = {f: (getattr(doc, f, None) or "") for f in fields}
+    # the write goes past permissions: testifield-hr must hold write on this Employee (PR 289 review)
+    if not frappe.has_permission("Employee", "write", doc=name, user=hr.HR_USER):
+        frappe.throw(_("{0} may not change Employee {1}").format(hr.HR_USER, name), frappe.PermissionError)
+    row = frappe.db.get_value("Employee", name, list(fields) + ["middle_name", "last_name"], as_dict=True, for_update=True)
+    now = {f: (getattr(row, f, None) or "") for f in fields}
     if all(now[f] == fields[f] for f in fields):
         return {"employee": name, "created": False, "changed": []}     # a retry: already so
     stale = sorted(f for f in fields if now[f] != expected[f])
@@ -158,19 +163,17 @@ def _change(name, tf_user, fields, expected):
         frappe.throw(_("Employee {0}: {1} changed since Testifield last saw it; nothing written").format(name, stale),
                      EmployeeConflict)
     changed = sorted(f for f in fields if now[f] != fields[f])
-    doc.update({f: fields[f] for f in changed})
-    # tf_user stays who made the Employee; who changed it is the comment, as dename_applicant's is
-    unset = _missing(doc)
-    if unset:
-        frappe.throw(_("Employee {0} is missing {1}: HR completes it in Desk first").format(name, unset))
-    doc.flags.ignore_permissions = True
-    # only the three fields change, and first_name is never emptied: an Employee HR has not yet
-    # completed (gender, date of birth) still takes a change of trade or category
-    doc.flags.ignore_mandatory = True
-    # the comment naming the actor is the audit row: the change lands with it or not at all
+    values = {f: fields[f] for f in changed}
+    if "first_name" in values:
+        # what Employee's own validate would make of it, since no save runs
+        values["employee_name"] = " ".join(x for x in (values["first_name"], row.middle_name, row.last_name) if x)
+    # set_value, never a full save (PR 289 review): Employee's hooks would give a linked Desk user
+    # back a role HR removed, and a Version row would keep the earlier name out of Testifield's
+    # erasure. The Info comment, naming the fields and the actor only, is the change log; tf_user
+    # stays who made the Employee. The change lands with its comment or not at all.
     try:
-        doc.save()              # Frappe's own Version row is the change log on this side
-        doc.add_comment("Info", f"changed by Testifield ({', '.join(changed)}) by {tf_user}")
+        frappe.db.set_value("Employee", name, values, update_modified=True)
+        frappe.get_doc("Employee", name).add_comment("Info", f"changed by Testifield ({', '.join(changed)}) by {tf_user}")
     except Exception:
         frappe.db.rollback()
         raise
