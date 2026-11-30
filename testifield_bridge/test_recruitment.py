@@ -45,7 +45,17 @@ def _stub(today="2026-12-10"):
 
     def commit():
         store.commits += 1
-    f.db = types.SimpleNamespace(get_value=get_value, set_value=set_value, exists=exists, commit=commit)
+    store.rollbacks = 0
+    def rollback():
+        store.rollbacks += 1
+        for k, v in store.snapshot.items():
+            store.docs[k] = dict(v)
+        store.comments[:] = store.comments_at
+    def snap():
+        store.snapshot = {k: dict(v) for k, v in store.docs.items()}
+        store.comments_at = list(store.comments)
+    store.snap = snap
+    f.db = types.SimpleNamespace(get_value=get_value, set_value=set_value, exists=exists, commit=commit, rollback=rollback)
 
     def get_all(dt, filters=None, pluck=None, **k):
         out = []
@@ -236,6 +246,32 @@ class Recruitment(unittest.TestCase):
         self.dename()
         self.assertIn(("Job Applicant", APP), self.store.locked)
         self.assertEqual(calls[-1], "joined")
+
+    def test_dename_refuses_an_applicant_still_named_by_email(self):
+        # made before 0.1.18: the email is the record's key and every link to it, so clearing
+        # email_id would report a de-naming that left the email in place (PR 269 review)
+        old = "ramesh@example.invalid"
+        self.store.docs[("Job Applicant", old)] = dict(self.store.docs[("Job Applicant", APP)])
+        for name in (old, "HR-APP-26-00007", "HR-APP-2026-0007", "HR-APP-2026-00007x"):
+            with self.assertRaisesRegex(_Throw, "not named by series"):
+                self.dename(job_applicant=name)
+        self.assertEqual(self.store.docs[("Job Applicant", old)]["applicant_name"], "Ramesh Kumar")
+        self.assertEqual(self.store.comments, [])
+
+    def test_an_employee_made_during_the_writes_rolls_the_whole_call_back(self):
+        # the lock is on the Job Applicant only: the joined check runs again before the commit,
+        # and an Employee seen then undoes every write (PR 269 review)
+        self.store.snap()
+        real_set = self.f.db.set_value
+        def set_and_join(dt, name, values, update_modified=True):
+            real_set(dt, name, values, update_modified)
+            self.store.employees_from[APP] = "EMP-9"
+        self.f.db.set_value = set_and_join
+        with self.assertRaisesRegex(_Throw, "joined"):
+            self.dename()
+        self.assertEqual(self.store.rollbacks, 1)
+        self.assertEqual(self.store.commits, 0)
+        self.assertEqual(self.store.docs[("Job Applicant", APP)]["applicant_name"], "Ramesh Kumar")
 
     def test_dename_refuses_an_applicant_who_joined(self):
         self.store.employees_from[APP] = "EMP-9"

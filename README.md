@@ -68,7 +68,8 @@ On a site with Frappe HR (testifield#257):
 - **Retention date.** A Job Applicant carries `tf_retain_until`, set by Testifield.
 - **`recruitment.dename_applicant(job_applicant, tf_ref, tf_user, retain_until)`**, called by `testifield-hr` only, once that date has passed and if no Employee was made from the applicant:
   - `retain_until` is the date Testifield holds; any HR role can write `tf_retain_until` through the API, so the call is refused unless the two are equal.
-  - The Job Applicant is read for update, and the joined check is the last before the first write.
+  - It refuses a Job Applicant not named by series (one made before 0.1.18 keeps its email in its key and in every link to it).
+  - The Job Applicant is read for update. The joined check is the last before the first write, and runs again before the commit: an Employee made meanwhile rolls the whole call back.
   - `tf_user` is at most 140 characters, without control characters or `<` `>`.
   - It clears exactly the listed personal fields of the applicant's Job Applicant, Employee Referral, Interviews, Interview Feedback and Job Offers.
   - It cancels nothing and deletes no document.

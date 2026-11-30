@@ -8,6 +8,8 @@
    deletes no document. The CV files and the change history are kept: Ashish decided on
    30 Nov to delete nothing, "nothing hard-deleted" holding here too.
 """
+import re
+
 import frappe
 from frappe import _
 
@@ -15,6 +17,7 @@ from testifield_bridge import hr
 
 APPLICANT_SERIES = "HR-APP-.YYYY.-.#####"
 DENAMED = "(de-named)"
+SERIES_NAME = re.compile(r"HR-APP-[0-9]{4}-[0-9]{5}\Z")
 
 # exactly what is cleared, per doctype: the field and the value it becomes. Everything
 # else stays: the fact of the application, the referrer, the scores, the statuses.
@@ -73,6 +76,10 @@ def dename_applicant(job_applicant, tf_ref, tf_user, retain_until):
 
     hr._caller_is_hr_user()
     hr._ref(job_applicant, "job_applicant")
+    # one named by its email (made before 0.1.18) keeps the email in its key and in every link
+    # to it: clearing email_id would report a de-naming that left it there (PR 269 review)
+    if not SERIES_NAME.match(job_applicant):
+        frappe.throw(_("Job Applicant {0} is not named by series ({1}): nothing is de-named until it is renamed").format(job_applicant, APPLICANT_SERIES))
     hr._ref(tf_ref, "tf_ref")
     _tf_user(tf_user)
     hr._ref(retain_until, "retain_until")
@@ -109,8 +116,7 @@ def dename_applicant(job_applicant, tf_ref, tf_user, retain_until):
             hr._readable(dt, name, "job_applicant")
 
     # the last check before the first write, so an Employee made meanwhile is seen (PR 269 review)
-    if frappe.db.exists("Employee", {"job_applicant": job_applicant}):
-        frappe.throw(_("Job Applicant {0} joined: the record is the employee's, under the employee retention schedule").format(job_applicant))
+    _not_joined(job_applicant)
 
     stamp = f"de-named (retention) on {today()} by {tf_user}"
     out = {}
@@ -136,5 +142,16 @@ def dename_applicant(job_applicant, tf_ref, tf_user, retain_until):
         "ref_doctype": ["in", list(targets)], "docname": ["in", every]}, pluck="name"))
     out["communications_kept"] = len(frappe.get_all("Communication", filters={
         "reference_doctype": ["in", list(targets)], "reference_name": ["in", every]}, pluck="name"))
+    # the lock is on the Job Applicant only: an Employee made during the writes undoes them all
+    try:
+        _not_joined(job_applicant)
+    except Exception:
+        frappe.db.rollback()
+        raise
     frappe.db.commit()
     return out
+
+
+def _not_joined(job_applicant):
+    if frappe.db.exists("Employee", {"job_applicant": job_applicant}):
+        frappe.throw(_("Job Applicant {0} joined: the record is the employee's, under the employee retention schedule").format(job_applicant))
