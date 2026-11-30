@@ -244,7 +244,9 @@ class OwnDocumentsOnly(unittest.TestCase):
 
     def test_tf_sandbox_is_read_as_an_integer(self):
         # set-config -p stores the integer 1; a "1" written by hand counts the same, anything else refuses (#241)
-        for value, sandbox in ((1, True), ("1", True), (" 1 ", True), (0, False), ("0", False),
+        # exactly the integer 1 or the text "1": nothing int() merely reads as 1 (PR 268 review)
+        for value, sandbox in ((1, True), ("1", True), (" 1 ", False), ("01", False), ("+1", False), ("\uff11", False),
+                               (True, False), (1.0, False), (0, False), ("0", False),
                                ("yes", False), (None, False), (2, False), (1.5, False)):
             self.f.conf = {} if value is None else {"tf_sandbox": value}
             self.assertEqual(self.sc._is_sandbox(), sandbox, value)

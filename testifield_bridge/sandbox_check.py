@@ -41,15 +41,11 @@ TF_USER = "tf-sandbox-check"
 
 
 def _is_sandbox():
-    """The site's own config says it is a sandbox: tf_sandbox is the integer 1 (set-config -p
-    writes it so), or a text "1" written by hand; anything else is not (#241)."""
+    """The site's own config says it is a sandbox: tf_sandbox is exactly the integer 1 (set-config -p
+    writes it so) or exactly the text "1". Nothing else counts, not True, 1.0, " 1 ", "01" or "+1"
+    (#241, PR 268 review)."""
     value = frappe.conf.get("tf_sandbox")
-    if isinstance(value, bool) or isinstance(value, float):
-        return False
-    try:
-        return int(str(value).strip()) == 1
-    except (TypeError, ValueError):
-        return False
+    return (type(value) is int and value == 1) or value == "1"
 
 
 def gratuity_submit_check(sandbox=0):
