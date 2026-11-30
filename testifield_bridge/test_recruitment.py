@@ -27,6 +27,8 @@ def _stub(today="2026-12-10"):
     def get_value(dt, name, fields=None, as_dict=False, for_update=False):
         if for_update:
             store.locked.append((dt, name))
+        if dt == "Employee":
+            return store.employees_from.get(name.get("job_applicant"))
         d = store.docs.get((dt, name))
         if d is None:
             return None
@@ -240,12 +242,13 @@ class Recruitment(unittest.TestCase):
         # the Job Applicant row is read for update, and the joined check is the last before the
         # first write, so an Employee made meanwhile is seen (PR 269 review)
         calls = []
-        real_exists, real_has = self.f.db.exists, self.f.has_permission
-        self.f.db.exists = lambda dt, filters: (calls.append("joined"), real_exists(dt, filters))[1]
+        real_get, real_has = self.f.db.get_value, self.f.has_permission
+        self.f.db.get_value = lambda dt, *a, **k: ((calls.append("joined") if dt == "Employee" else None), real_get(dt, *a, **k))[1]
         self.f.has_permission = lambda *a, **k: (calls.append("readable"), real_has(*a, **k))[1]
         self.dename()
         self.assertIn(("Job Applicant", APP), self.store.locked)
-        self.assertEqual(calls[-1], "joined")
+        self.assertEqual(calls[-2:], ["joined", "joined"])          # before the first write, and before the commit
+        self.assertNotIn("joined", calls[:-2])
 
     def test_dename_refuses_an_applicant_still_named_by_email(self):
         # made before 0.1.18: the email is the record's key and every link to it, so clearing
@@ -272,6 +275,14 @@ class Recruitment(unittest.TestCase):
         self.assertEqual(self.store.rollbacks, 1)
         self.assertEqual(self.store.commits, 0)
         self.assertEqual(self.store.docs[("Job Applicant", APP)]["applicant_name"], "Ramesh Kumar")
+
+    def test_the_joined_checks_are_locking_reads(self):
+        # a plain read sees the transaction's snapshot (REPEATABLE READ), not an Employee
+        # committed since; a locking read sees the latest row (PR 269 review)
+        self.f.db.exists = lambda *a, **k: self.fail("the joined check must not be a plain read")
+        self.dename()
+        self.assertEqual([x for x in self.store.locked if x[0] == "Employee"],
+                         [("Employee", {"job_applicant": APP})] * 2)
 
     def test_dename_refuses_an_applicant_who_joined(self):
         self.store.employees_from[APP] = "EMP-9"

@@ -153,5 +153,7 @@ def dename_applicant(job_applicant, tf_ref, tf_user, retain_until):
 
 
 def _not_joined(job_applicant):
-    if frappe.db.exists("Employee", {"job_applicant": job_applicant}):
+    # a locking read: a plain one sees the transaction's snapshot (REPEATABLE READ), not an
+    # Employee committed since (PR 269 review)
+    if frappe.db.get_value("Employee", {"job_applicant": job_applicant}, "name", for_update=True):
         frappe.throw(_("Job Applicant {0} joined: the record is the employee's, under the employee retention schedule").format(job_applicant))
