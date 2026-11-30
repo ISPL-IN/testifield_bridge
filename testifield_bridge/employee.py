@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import json
 import re
+import unicodedata
 
 import frappe
 from frappe import _
@@ -37,7 +38,7 @@ def _values(fields):
     for k in MASTERED:
         if k in out:
             v = out[k].strip() if k == "first_name" else out[k]
-            if len(v) > 140 or any(ord(c) < 32 or ord(c) == 127 or c in "<>" for c in v):
+            if len(v) > 140 or any(_unsafe(c) for c in v):
                 frappe.throw(_("{0} must be at most 140 characters, without control characters or < >").format(k))
             if k == "first_name" and not v:
                 frappe.throw(_("first_name may not be blank"))
@@ -50,6 +51,16 @@ def _values(fields):
         except ValueError:
             frappe.throw(_("date_of_joining must be a date, YYYY-MM-DD"))
     return out
+
+
+# Devanagari and the other Indic scripts need the zero-width joiner and non-joiner in some words
+JOINERS = {"\u200c", "\u200d"}
+
+
+def _unsafe(c):
+    """A control or format character (C0, C1, a bidi override, a zero-width space), other than the
+    two joiners Indic text needs, or markup: a name shown reordered or spoofed (PR 289 review)."""
+    return c in "<>" or (unicodedata.category(c) in ("Cc", "Cf") and c not in JOINERS)
 
 
 def _missing(doc):

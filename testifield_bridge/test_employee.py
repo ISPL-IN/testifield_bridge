@@ -189,11 +189,13 @@ class Employee(unittest.TestCase):
     def test_the_values_are_checked_before_anything_is_written(self):
         # a blank or overlong name, markup or a control character, a date that is not one (PR 289 review)
         for bad in ({"first_name": "   "}, {"first_name": "a" * 141}, {"first_name": "Ram<b>"}, {"tf_trade": "Line\nman"},
-                    {"tf_category": "x" * 141}, {"date_of_joining": "1 Dec 2026"}, {"date_of_joining": "2026-13-01"}):
+                    {"tf_category": "x" * 141}, {"date_of_joining": "1 Dec 2026"}, {"date_of_joining": "2026-13-01"},
+                    # a C1 control, a right-to-left override, a zero-width joiner: a name shown reordered or spoofed
+                    {"first_name": "Ra\u0085m"}, {"first_name": "Ram\u202eesh"}, {"tf_trade": "Line\u200bman"}):
             with self.assertRaises(_Throw, msg=bad):
                 self.upsert(fields={**NEW, **bad})
         self.assertEqual(self.store.rows, {})
-        self.upsert(fields={**NEW, "first_name": "  Ramesh Kumar  "})
+        self.upsert(fields={**NEW, "first_name": "  Ramesh Kumar  ", "tf_category": "क\u094d\u200dष"})   # Devanagari, with its joiner
         self.assertEqual(self.store.rows["HR-EMP-00001"]["first_name"], "Ramesh Kumar", "kept trimmed")
         with self.assertRaises(_Throw):
             self.upsert(fields={"tf_trade": "Fore<man>"}, expected={"tf_trade": "Lineman"})
