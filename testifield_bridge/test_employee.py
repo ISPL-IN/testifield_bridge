@@ -102,7 +102,9 @@ def _stub():
         return types.SimpleNamespace(fields=fields,
                                      get_field=lambda fn: types.SimpleNamespace(unique=store.tf_ref_unique) if fn == "tf_ref" else None)
     f.get_meta = get_meta
-    f.has_permission = lambda dt, ptype, doc=None, user=None: doc not in store.unreadable and not (ptype == "write" and doc in store.unwritable)
+    store.no_create = False
+    f.has_permission = lambda dt, ptype, doc=None, user=None: (doc not in store.unreadable and not (ptype == "write" and doc in store.unwritable)
+                                                               and not (ptype == "create" and store.no_create))
     utils = types.ModuleType("frappe.utils")
     utils.today = lambda: "2026-12-01"
     utils.getdate = lambda v: v if not isinstance(v, str) else __import__("datetime").date.fromisoformat(v)
@@ -278,6 +280,21 @@ class Employee(unittest.TestCase):
         with self.assertRaises(self.f.PermissionError):
             self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"})
         self.assertEqual(self.store.rows["HR-EMP-00001"]["tf_trade"], "Lineman")
+
+    def test_a_create_needs_create_permission_on_employee(self):
+        # it inserts past permissions, as a change writes past them (PR 289 review)
+        self.store.no_create = True
+        with self.assertRaises(self.f.PermissionError):
+            self.upsert()
+        self.assertEqual(self.store.rows, {})
+
+    def test_trade_and_category_are_trimmed_and_never_blank(self):
+        self.upsert(fields={**NEW, "tf_trade": " Lineman "})
+        self.assertEqual(self.store.rows["HR-EMP-00001"]["tf_trade"], "Lineman")
+        out = self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman  "})
+        self.assertEqual(out["changed"], ["tf_trade"])
+        with self.assertRaises(_Throw):
+            self.upsert(fields={"tf_category": "   "}, expected={"tf_category": "skilled"})
 
     def test_expected_is_trimmed_as_the_name_is(self):
         # a stray space in what Testifield last saw is no Desk edit (PR 289 review)

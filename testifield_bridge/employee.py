@@ -30,17 +30,17 @@ class EmployeeConflict(frappe.ValidationError):
 
 
 def _values(fields):
-    """Each value checked before anything is written (PR 289 review): the name, trade and
-    category at most 140 characters, without control characters or < >, the name trimmed and
-    never blank; the date of joining an ISO date."""
+    """Each value checked before anything is written (PR 289 reviews): the name, trade and
+    category trimmed, never blank, at most 140 characters, without control characters or < >;
+    the date of joining an ISO date."""
     out = dict(fields)
     for k in MASTERED:
         if k in out:
-            v = out[k].strip() if k == "first_name" else out[k]
+            v = out[k].strip()
             if len(v) > 140 or any(hr.unsafe_char(c) for c in v):
                 frappe.throw(_("{0} must be at most 140 characters, without control characters or < >").format(k))
-            if k == "first_name" and not v:
-                frappe.throw(_("first_name may not be blank"))
+            if not v:
+                frappe.throw(_("{0} may not be blank").format(k))
             out[k] = v
     if "date_of_joining" in out:
         try:
@@ -114,6 +114,9 @@ def _make(tf_ref, tf_user, fields):
     if missing:
         frappe.throw(_("an Employee is made only with {0}").format(missing))
     hr._readable("Company", fields["company"], "company")
+    # the insert goes past permissions: testifield-hr must hold create on Employee (PR 289 review)
+    if not frappe.has_permission("Employee", "create", user=hr.HR_USER):
+        frappe.throw(_("{0} may not create an Employee").format(hr.HR_USER), frappe.PermissionError)
     new = frappe.new_doc("Employee")
     new.update(fields)
     new.tf_ref = tf_ref
@@ -148,8 +151,8 @@ def _change(name, tf_user, fields, expected):
         frappe.throw(_("{0} is set by Testifield only when the Employee is made").format(once))
     if set(expected) != set(fields):
         frappe.throw(_("a change names in expected exactly the fields it sends"))
-    if "first_name" in expected:
-        expected = {**expected, "first_name": expected["first_name"].strip()}   # as the name is (PR 289 review)
+    # trimmed as the values are, so a stray space is no Desk edit (PR 289 reviews)
+    expected = {k: (v.strip() if k in MASTERED else v) for k, v in expected.items()}
     hr._readable("Employee", name, "employee")
     # the write goes past permissions: testifield-hr must hold write on this Employee (PR 289 review)
     if not frappe.has_permission("Employee", "write", doc=name, user=hr.HR_USER):
