@@ -52,6 +52,9 @@ def _stub(today="2026-12-10"):
             if dt == "File":
                 if d["attached_to_doctype"] in filters["attached_to_doctype"][1] and d["attached_to_name"] in filters["attached_to_name"][1]:
                     out.append(n)
+            elif dt == "Version":
+                if d["ref_doctype"] in filters["ref_doctype"][1] and d["docname"] in filters["docname"][1]:
+                    out.append(n)
             elif all(d.get(key) == val for key, val in (filters or {}).items()):
                 out.append(n)
         return out
@@ -63,7 +66,8 @@ def _stub(today="2026-12-10"):
         def add_comment(self, kind, text):
             store.comments.append((self.doctype, self.name, kind, text))
     f.get_doc = lambda dt, name: Doc(dt, name)
-    f.get_meta = lambda dt: types.SimpleNamespace(has_field=lambda fn: True)
+    store.no_field = set()
+    f.get_meta = lambda dt: types.SimpleNamespace(has_field=lambda fn: (dt, fn) not in store.no_field)
     f.has_permission = lambda dt, ptype, doc=None, user=None: doc not in store.unreadable
 
     utils = types.ModuleType("frappe.utils")
@@ -116,6 +120,7 @@ class Recruitment(unittest.TestCase):
         d[("Job Offer", "HR-OFF-2026-00002")] = {"job_applicant": "HR-APP-2026-00099", "applicant_name": "Someone Else", "applicant_email": "else@example.invalid"}
         d[("File", "f1")] = {"attached_to_doctype": "Job Applicant", "attached_to_name": APP}
         d[("File", "f2")] = {"attached_to_doctype": "Employee Referral", "attached_to_name": "HR-REF-0003"}
+        d[("Version", "v1")] = {"ref_doctype": "Interview", "docname": "HR-INT-2026-0001"}
 
     def dename(self, **kw):
         args = dict(job_applicant=APP, tf_ref="hire:1:app:7", tf_user="asha")
@@ -156,7 +161,7 @@ class Recruitment(unittest.TestCase):
         other = self.store.docs[("Job Offer", "HR-OFF-2026-00002")]
         self.assertEqual(other["applicant_name"], "Someone Else", "another applicant's offer is untouched")
         self.assertEqual(out, {"Job Applicant": 1, "Employee Referral": 1, "Interview": 1, "Interview Feedback": 1,
-                               "Job Offer": 1, "files_kept": 2})
+                               "Job Offer": 1, "files_kept": 2, "versions_kept": 1})
 
     def test_dename_returns_and_records_no_personal_value(self):
         out = self.dename()
@@ -171,7 +176,7 @@ class Recruitment(unittest.TestCase):
         before = (len(self.store.comments), {k: dict(v) for k, v in self.store.docs.items()})
         out = self.dename()
         self.assertEqual((len(self.store.comments), {k: dict(v) for k, v in self.store.docs.items()}), before)
-        self.assertEqual({k: v for k, v in out.items() if k != "files_kept"},
+        self.assertEqual({k: v for k, v in out.items() if k not in ("files_kept", "versions_kept")},
                          {"Job Applicant": 0, "Employee Referral": 0, "Interview": 0, "Interview Feedback": 0, "Job Offer": 0})
 
     def test_dename_refuses_before_the_retention_date_and_without_one(self):
@@ -197,6 +202,31 @@ class Recruitment(unittest.TestCase):
         self.store.employees_from[APP] = "EMP-9"
         with self.assertRaisesRegex(_Throw, "joined"):
             self.dename()
+
+    def test_dename_refuses_when_it_cannot_tell_whether_the_applicant_joined(self):
+        # no job_applicant field on Employee: fail closed, never skip the check (PR 269 review)
+        self.store.no_field.add(("Employee", "job_applicant"))
+        with self.assertRaisesRegex(_Throw, "cannot tell whether"):
+            self.dename()
+        self.assertEqual(self.store.docs[("Job Applicant", APP)]["applicant_name"], "Ramesh Kumar")
+
+    def test_dename_refuses_the_whole_call_when_any_linked_document_is_not_readable(self):
+        # every document it writes is checked first, not only the applicant (PR 269 review)
+        for name in ("HR-REF-0003", "HR-INT-2026-0001", "HR-INT-FEED-0001", "HR-OFF-2026-00001"):
+            self.setUp()
+            self.store.unreadable.add(name)
+            with self.assertRaises(self.f.PermissionError):
+                self.dename()
+            self.assertEqual(self.store.docs[("Job Applicant", APP)]["applicant_name"], "Ramesh Kumar", name)
+            self.assertEqual(self.store.comments, [], name)
+
+    def test_a_missing_frappe_hr_class_is_not_hidden_where_frappe_hr_is_installed(self):
+        # falling back to a bare class there would break every Job Applicant save (PR 269 review)
+        def missing(name, *a, **k):
+            raise ImportError("moved")
+        self.assertIs(self.r._base(importer=missing, installed=lambda: False), object)
+        with self.assertRaises(ImportError):
+            self.r._base(importer=missing, installed=lambda: True)
 
     def test_dename_refuses_an_applicant_testifield_hr_may_not_read(self):
         self.store.unreadable.add(APP)

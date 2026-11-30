@@ -29,13 +29,24 @@ CLEAR = {
     "Job Offer": {"applicant_name": DENAMED, "applicant_email": None},
 }
 
-try:
-    from hrms.hr.doctype.job_applicant.job_applicant import JobApplicant as _JobApplicant
-except ImportError:          # a site without Frappe HR never loads the Job Applicant class
-    _JobApplicant = object
+def _base(importer=None, installed=None):
+    """Frappe HR's JobApplicant to subclass. Only where Frappe HR is not installed at all does
+    this fall back to a bare class (such a site never loads Job Applicant); where it is, a
+    failed import is raised, never hidden behind a class that would break every save (PR 269
+    review)."""
+    import importlib
+    import importlib.util
+    importer = importer or importlib.import_module
+    installed = installed or (lambda: importlib.util.find_spec("hrms") is not None)
+    try:
+        return importer("hrms.hr.doctype.job_applicant.job_applicant").JobApplicant
+    except ImportError:
+        if installed():
+            raise
+        return object
 
 
-class JobApplicant(_JobApplicant):
+class JobApplicant(_base()):
     """Frappe HR's Job Applicant, named by series instead of by its email."""
 
     def autoname(self):
@@ -65,13 +76,22 @@ def dename_applicant(job_applicant, tf_ref, tf_user):
         frappe.throw(_("Job Applicant {0} has no retention date (tf_retain_until): nothing is de-named").format(job_applicant))
     if getdate(row.tf_retain_until) >= getdate(today()):
         frappe.throw(_("Job Applicant {0} is kept under retention until {1}").format(job_applicant, row.tf_retain_until))
-    if frappe.get_meta("Employee").has_field("job_applicant") and frappe.db.exists("Employee", {"job_applicant": job_applicant}):
+    # fail closed: without the field there is no telling whether the applicant joined (PR 269 review)
+    if not frappe.get_meta("Employee").has_field("job_applicant"):
+        frappe.throw(_("Employee has no job_applicant field on this site, so it cannot tell whether {0} joined: nothing is de-named").format(job_applicant))
+    if frappe.db.exists("Employee", {"job_applicant": job_applicant}):
         frappe.throw(_("Job Applicant {0} joined: the record is the employee's, under the employee retention schedule").format(job_applicant))
 
     targets = {"Job Applicant": [job_applicant],
                "Employee Referral": [row.employee_referral] if row.employee_referral else []}
     for dt in ("Interview", "Interview Feedback", "Job Offer"):
         targets[dt] = frappe.get_all(dt, filters={"job_applicant": job_applicant}, pluck="name")
+
+    # every document it will write must be one testifield-hr may read (company, User
+    # Permissions), checked before the first write, so a refusal changes nothing (PR 269 review)
+    for dt, names in targets.items():
+        for name in names:
+            hr._readable(dt, name, "job_applicant")
 
     stamp = f"de-named (retention) on {today()} by {tf_user}"
     out = {}
@@ -87,9 +107,13 @@ def dename_applicant(job_applicant, tf_ref, tf_user):
             frappe.get_doc(dt, name).add_comment("Info", stamp)
             changed += 1
         out[dt] = changed
-    # the CV files are kept until Ashish decides; only how many is reported
+    # what still holds the person and is not removed until Ashish decides, counted so the result
+    # never reads as complete: the CV files, and the change history Frappe keeps (Interview and
+    # Interview Feedback track changes, so an earlier summary or feedback text can be in a Version)
+    every = [n for names in targets.values() for n in names]
     out["files_kept"] = len(frappe.get_all("File", filters={
-        "attached_to_doctype": ["in", list(targets)],
-        "attached_to_name": ["in", [n for names in targets.values() for n in names]]}, pluck="name"))
+        "attached_to_doctype": ["in", list(targets)], "attached_to_name": ["in", every]}, pluck="name"))
+    out["versions_kept"] = len(frappe.get_all("Version", filters={
+        "ref_doctype": ["in", list(targets)], "docname": ["in", every]}, pluck="name"))
     frappe.db.commit()
     return out

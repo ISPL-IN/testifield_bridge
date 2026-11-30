@@ -70,4 +70,5 @@ On a site with Frappe HR (testifield#257):
   - It clears exactly the listed personal fields of the applicant's Job Applicant, Employee Referral, Interviews, Interview Feedback and Job Offers.
   - It cancels nothing and deletes no document.
   - Each document it touches gets an Info comment holding no personal value.
-  - The CV files are kept, and counted, until a decision on removing them.
+  - It refuses the whole call if `testifield-hr` may not read any document it would write, or if it cannot tell whether the applicant joined.
+  - The CV files and the change history Frappe keeps (Version rows) are kept, and counted, until a decision on removing them.
