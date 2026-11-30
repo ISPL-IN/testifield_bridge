@@ -96,6 +96,16 @@ def setup_hr(sandbox=0):
     return out
 
 
+def extra_fields(doctype):
+    """Fields one HR doctype carries beyond tf_ref and tf_user (testifield#257): a Job
+    Applicant's retention date, set by Testifield and read by dename_applicant."""
+    if doctype == "Job Applicant":
+        return [{"fieldname": "tf_retain_until", "label": "Testifield: keep until", "fieldtype": "Date",
+                 "insert_after": "tf_user", "read_only": 1, "no_copy": 1,
+                 "description": "Testifield's retention date for this applicant; after it, the personal fields are cleared"}]
+    return []
+
+
 def ensure_hr_custom_fields(strict=False):
     """tf_ref and tf_user on each HR doctype present, after its first field (HR
     doctypes do not all have a naming_series). tf_ref is unique where no two records
@@ -115,7 +125,7 @@ def ensure_hr_custom_fields(strict=False):
             {"fieldname": "tf_user", "label": "Testifield user", "fieldtype": "Data", "length": 140,
              "insert_after": "tf_ref", "read_only": 1, "no_copy": 1,
              "description": "Who in Testifield decided this (the real approver; the submitter is the integration user)"},
-        ]
+        ] + extra_fields(dt)
     # tf_ref becomes unique only where no two records share a value. tf_ref is read-only
     # and set only by Testifield, so an empty string there is a blank, not a key: the
     # count is checked over non-empty values, and Frappe stores an empty unique field as

@@ -16,3 +16,7 @@ fixtures = [
 
 after_install = "testifield_bridge.setup.after_install"
 after_migrate = "testifield_bridge.setup.after_migrate"
+
+# Job Applicants named by series, never by their email (testifield#257): an email as a
+# record's key cannot be de-named. Loaded only where Frappe HR is installed.
+override_doctype_class = {"Job Applicant": "testifield_bridge.recruitment.JobApplicant"}

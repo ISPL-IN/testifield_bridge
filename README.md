@@ -60,3 +60,15 @@ It runs only where the site's own config has `tf_sandbox: 1`, which testifield's
 `sandbox_check.disable_test_user` disables its HR Manager test user, which testifield's
 `site-setup.sh` runs on every sandbox box-up. The check cancels only its own gratuities:
 its `tf_ref` prefix, its `tf_user` and the sandbox company.
+
+## Recruitment
+
+On a site with Frappe HR (testifield#257):
+- **Applicant names.** Every Job Applicant is named `HR-APP-.YYYY.-.#####`, whether Testifield or Desk makes it. Frappe HR otherwise names one by its email, and an email as a record's key could never be de-named (`override_doctype_class`).
+- **Retention date.** A Job Applicant carries `tf_retain_until`, set by Testifield.
+- **`recruitment.dename_applicant(job_applicant, tf_ref, tf_user)`**, called by `testifield-hr` only, once that date has passed and if no Employee was made from the applicant:
+  - It clears exactly the listed personal fields of the applicant's Job Applicant, Employee Referral, Interviews, Interview Feedback and Job Offers.
+  - It cancels nothing and deletes no document.
+  - Each document it touches gets an Info comment holding no personal value.
+  - It refuses the whole call if `testifield-hr` may not read any document it would write, or if it cannot tell whether the applicant joined.
+  - The CV files and the change history Frappe keeps (Version rows) are kept and counted: Ashish decided on 30 Nov to delete nothing.

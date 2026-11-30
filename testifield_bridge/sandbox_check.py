@@ -40,13 +40,21 @@ TF_REF_PREFIX = "tf-sandbox-check:gratuity:"
 TF_USER = "tf-sandbox-check"
 
 
+def _is_sandbox():
+    """The site's own config says it is a sandbox: tf_sandbox is exactly the integer 1, which
+    site-setup.sh writes with set-config -p. Nothing else counts: not the text "1" (a hand edit,
+    or set-config without -p), not True, 1.0, " 1 " or "01" (#241, PR 268 reviews)."""
+    value = frappe.conf.get("tf_sandbox")
+    return type(value) is int and value == 1
+
+
 def gratuity_submit_check(sandbox=0):
     if int(sandbox or 0) != 1:
         frappe.throw("sandbox only (TF_SANDBOX=1): this makes a test employee and salary data")
     # the argument is the caller's word; the site's own config must say so too, so a bench
     # execute on a client site with sandbox=1 still makes nothing (testifield#221 review).
     # site-setup.sh sets tf_sandbox only where .env says TF_SANDBOX=1
-    if frappe.conf.get("tf_sandbox") != 1:
+    if not _is_sandbox():
         frappe.throw("this site's config has no tf_sandbox: 1, so it is not a sandbox: nothing is made")
     # and the site holds the sandbox's company and no other, whatever its config says
     companies = frappe.get_all("Company", pluck="name")
@@ -245,7 +253,7 @@ def disable_test_user():
     Manager user was enabled leaves it enabled until the next box-up at most (#226). A disabled
     user cannot have its password reset in Frappe, so it cannot sign in. Only on a site whose
     own config says it is a sandbox, like the check itself (testifield#230 review)."""
-    if frappe.conf.get("tf_sandbox") != 1:
+    if not _is_sandbox():
         return
     _disable(HR_MANAGER)
     frappe.db.commit()
@@ -300,7 +308,7 @@ def _load(name):
 
 def _cancel(name):
     """Only the check's own gratuity: its tf_ref prefix, its tf_user and the sandbox company (#226)."""
-    if frappe.conf.get("tf_sandbox") != 1:      # itself too, not only its callers (#231)
+    if not _is_sandbox():      # itself too, not only its callers (#231)
         frappe.throw("this site's config has no tf_sandbox: 1, so it is not a sandbox: nothing is cancelled")
     doc = frappe.get_doc("Gratuity", name)
     if not (str(doc.tf_ref or "").startswith(TF_REF_PREFIX) and doc.tf_user == TF_USER and doc.company == COMPANY):
