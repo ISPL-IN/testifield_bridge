@@ -6,8 +6,10 @@ joining are set once, when the Employee is made. A change carries the values Tes
 saw, and is refused, writing nothing, where Desk changed one since: Testifield then raises the
 conflict for HR with both values, which it holds. No error names a person or a value.
 """
+import datetime
 import hashlib
 import json
+import re
 
 import frappe
 from frappe import _
@@ -25,6 +27,35 @@ LEFT_TO_HR = ("gender", "date_of_birth")
 
 class EmployeeConflict(frappe.ValidationError):
     """A field Testifield is master of was changed in Desk since Testifield last saw it."""
+
+
+def _values(fields):
+    """Each value checked before anything is written (PR 289 review): the name, trade and
+    category at most 140 characters, without control characters or < >, the name trimmed and
+    never blank; the date of joining an ISO date."""
+    out = dict(fields)
+    for k in MASTERED:
+        if k in out:
+            v = out[k].strip() if k == "first_name" else out[k]
+            if len(v) > 140 or any(ord(c) < 32 or ord(c) == 127 or c in "<>" for c in v):
+                frappe.throw(_("{0} must be at most 140 characters, without control characters or < >").format(k))
+            if k == "first_name" and not v:
+                frappe.throw(_("first_name may not be blank"))
+            out[k] = v
+    if "date_of_joining" in out:
+        try:
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", out["date_of_joining"]):
+                raise ValueError
+            datetime.date.fromisoformat(out["date_of_joining"])
+        except ValueError:
+            frappe.throw(_("date_of_joining must be a date, YYYY-MM-DD"))
+    return out
+
+
+def _missing(doc):
+    """What Frappe's own check finds missing on the document, conditional fields (mandatory_depends_on)
+    included, apart from the two HR enters: ignore_mandatory skips them all, so this runs first."""
+    return sorted(f for f, _msg in doc._get_missing_mandatory_fields() if f not in LEFT_TO_HR)
 
 
 def _plain(value, what):
@@ -56,6 +87,7 @@ def upsert_employee(tf_ref, tf_user, fields, expected=None):
     extra = sorted(set(fields) - set(MASTERED) - set(AT_CREATION))
     if extra:
         frappe.throw(_("Employee does not accept {0} from Testifield").format(extra))
+    fields = _values(fields)
     field = frappe.get_meta("Employee").get_field("tf_ref")
     if not field or not field.unique:
         frappe.throw(_("Employee: tf_ref is not unique on this site (see the error log); a person must clean it first"))
@@ -79,16 +111,15 @@ def _make(tf_ref, tf_user, fields):
     if missing:
         frappe.throw(_("an Employee is made only with {0}").format(missing))
     hr._readable("Company", fields["company"], "company")
-    # ignore_mandatory lets the two HR fields be empty, and would skip any other: so every other
-    # mandatory field without a default is checked here first, and a site that adds one refuses
-    unset = [f.fieldname for f in frappe.get_meta("Employee").fields
-             if f.reqd and not f.default and f.fieldname not in LEFT_TO_HR and not fields.get(f.fieldname)]
-    if unset:
-        frappe.throw(_("Employee on this site also requires {0}, which Testifield does not send").format(unset))
     new = frappe.new_doc("Employee")
     new.update(fields)
     new.tf_ref = tf_ref
     new.tf_user = tf_user
+    # ignore_mandatory lets the two HR fields be empty, and would skip any other: Frappe's own check
+    # is asked first, and a site that requires one more (even conditionally) refuses, naming it
+    unset = _missing(new)
+    if unset:
+        frappe.throw(_("Employee on this site also requires {0}, which Testifield does not send").format(unset))
     new.flags.ignore_permissions = True
     new.flags.ignore_mandatory = True
     try:
@@ -110,8 +141,6 @@ def _change(name, tf_user, fields, expected):
         frappe.throw(_("{0} is set by Testifield only when the Employee is made").format(once))
     if set(expected) != set(fields):
         frappe.throw(_("a change names in expected exactly the fields it sends"))
-    if "first_name" in fields and not fields["first_name"].strip():
-        frappe.throw(_("first_name may not be emptied"))
     hr._readable("Employee", name, "employee")
     doc = frappe.get_doc("Employee", name)
     now = {f: (getattr(doc, f, None) or "") for f in fields}
@@ -124,6 +153,9 @@ def _change(name, tf_user, fields, expected):
     changed = sorted(f for f in fields if now[f] != fields[f])
     doc.update({f: fields[f] for f in changed})
     doc.tf_user = tf_user
+    unset = _missing(doc)
+    if unset:
+        frappe.throw(_("Employee {0} is missing {1}: HR completes it in Desk first").format(name, unset))
     doc.flags.ignore_permissions = True
     # only the three fields change, and first_name is never emptied: an Employee HR has not yet
     # completed (gender, date of birth) still takes a change of trade or category

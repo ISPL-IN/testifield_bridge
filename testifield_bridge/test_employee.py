@@ -63,6 +63,11 @@ def _stub():
                 setattr(self, k, v)
         def _values(self):
             return {k: v for k, v in vars(self).items() if k not in ("doctype", "name", "flags")}
+        def _get_missing_mandatory_fields(self):
+            out = [(k, f"Value missing: {k}") for k, default in store.reqd if not default and not getattr(self, k, None)]
+            if getattr(self, "status", "Active") == "Left" and not getattr(self, "relieving_date", None):
+                out.append(("relieving_date", "Value missing: relieving_date"))
+            return out
         def insert(self):
             if getattr(store, "clash", False):
                 store.clash = False
@@ -161,6 +166,37 @@ class Employee(unittest.TestCase):
         with self.assertRaisesRegex(_Throw, "employment_type"):
             self.upsert()
         self.assertEqual(self.store.rows, {})
+
+    def test_a_conditionally_mandatory_field_is_checked_as_frappe_checks_it(self):
+        # ignore_mandatory skips mandatory_depends_on too: Frappe's own check is asked first (PR 289 review)
+        self.upsert()
+        self.store.rows["HR-EMP-00001"]["status"] = "Left"          # relieving_date now required
+        with self.assertRaisesRegex(_Throw, "relieving_date"):
+            self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"})
+        self.assertEqual(self.store.rows["HR-EMP-00001"]["tf_trade"], "Lineman")
+        with self.assertRaisesRegex(_Throw, "relieving_date"):
+            self._make_left()          # a new Employee a site customisation makes Left
+
+    def _make_left(self):
+        real = self.f.new_doc
+        def left(dt):
+            d = real(dt)
+            d.status = "Left"
+            return d
+        self.f.new_doc = left
+        return self.upsert(tf_ref="worker:left")
+
+    def test_the_values_are_checked_before_anything_is_written(self):
+        # a blank or overlong name, markup or a control character, a date that is not one (PR 289 review)
+        for bad in ({"first_name": "   "}, {"first_name": "a" * 141}, {"first_name": "Ram<b>"}, {"tf_trade": "Line\nman"},
+                    {"tf_category": "x" * 141}, {"date_of_joining": "1 Dec 2026"}, {"date_of_joining": "2026-13-01"}):
+            with self.assertRaises(_Throw, msg=bad):
+                self.upsert(fields={**NEW, **bad})
+        self.assertEqual(self.store.rows, {})
+        self.upsert(fields={**NEW, "first_name": "  Ramesh Kumar  "})
+        self.assertEqual(self.store.rows["HR-EMP-00001"]["first_name"], "Ramesh Kumar", "kept trimmed")
+        with self.assertRaises(_Throw):
+            self.upsert(fields={"tf_trade": "Fore<man>"}, expected={"tf_trade": "Lineman"})
 
     def test_creation_needs_the_name_company_and_date_of_joining(self):
         for missing in ("first_name", "company", "date_of_joining"):

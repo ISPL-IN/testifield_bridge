@@ -68,7 +68,8 @@ On a site with Frappe HR (testifield#278; Testifield's spec `finance-core-bridge
   - **Create.** Without `expected`, `fields` holds `first_name`, `company`, `date_of_joining` and, optionally, `tf_trade` and `tf_category`.
     - A repeat with the same `tf_ref` returns the existing Employee and writes nothing. A named lock and the unique `tf_ref` make overlapping calls produce one.
     - `gender` and `date_of_birth` are left for HR to enter in Desk, and are never sent.
-    - Every other mandatory field on the site must be set, or the call is refused.
+    - Every other mandatory field on the site must be set, conditional ones included (Frappe's own check is asked first), or the call is refused.
+    - Each value is checked before anything is written: the name trimmed and never blank, the name, trade and category at most 140 characters with no control characters or `<` `>`, and the date of joining an ISO date.
   - **Change.** With `expected` (the values Testifield last saw), it changes only `first_name`, `tf_trade` and `tf_category`.
     - If Desk changed one of them since, it writes nothing and raises `EmployeeConflict`, naming the fields only.
     - A retried change is a no-op.
