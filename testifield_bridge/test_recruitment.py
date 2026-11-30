@@ -23,7 +23,10 @@ def _stub(today="2026-12-10"):
     store = types.SimpleNamespace(docs={}, comments=[], commits=0, unreadable=set(), employees_from={})
     f.store = store
 
-    def get_value(dt, name, fields=None, as_dict=False):
+    store.locked = []
+    def get_value(dt, name, fields=None, as_dict=False, for_update=False):
+        if for_update:
+            store.locked.append((dt, name))
         d = store.docs.get((dt, name))
         if d is None:
             return None
@@ -51,6 +54,9 @@ def _stub(today="2026-12-10"):
                 continue
             if dt == "File":
                 if d["attached_to_doctype"] in filters["attached_to_doctype"][1] and d["attached_to_name"] in filters["attached_to_name"][1]:
+                    out.append(n)
+            elif dt == "Communication":
+                if d["reference_doctype"] in filters["reference_doctype"][1] and d["reference_name"] in filters["reference_name"][1]:
                     out.append(n)
             elif dt == "Version":
                 if d["ref_doctype"] in filters["ref_doctype"][1] and d["docname"] in filters["docname"][1]:
@@ -121,9 +127,12 @@ class Recruitment(unittest.TestCase):
         d[("File", "f1")] = {"attached_to_doctype": "Job Applicant", "attached_to_name": APP}
         d[("File", "f2")] = {"attached_to_doctype": "Employee Referral", "attached_to_name": "HR-REF-0003"}
         d[("Version", "v1")] = {"ref_doctype": "Interview", "docname": "HR-INT-2026-0001"}
+        d[("Version", "v2")] = {"ref_doctype": "Job Applicant", "docname": APP}
+        d[("Communication", "c1")] = {"reference_doctype": "Job Applicant", "reference_name": APP}
+        d[("Communication", "c2")] = {"reference_doctype": "Job Applicant", "reference_name": "HR-APP-2026-00099"}
 
     def dename(self, **kw):
-        args = dict(job_applicant=APP, tf_ref="hire:1:app:7", tf_user="asha")
+        args = dict(job_applicant=APP, tf_ref="hire:1:app:7", tf_user="asha", retain_until="2026-12-01")
         args.update(kw)
         return self.r.dename_applicant(**args)
 
@@ -161,7 +170,7 @@ class Recruitment(unittest.TestCase):
         other = self.store.docs[("Job Offer", "HR-OFF-2026-00002")]
         self.assertEqual(other["applicant_name"], "Someone Else", "another applicant's offer is untouched")
         self.assertEqual(out, {"Job Applicant": 1, "Employee Referral": 1, "Interview": 1, "Interview Feedback": 1,
-                               "Job Offer": 1, "files_kept": 2, "versions_kept": 1})
+                               "Job Offer": 1, "files_kept": 2, "versions_kept": 2, "communications_kept": 1})
 
     def test_dename_returns_and_records_no_personal_value(self):
         out = self.dename()
@@ -176,14 +185,14 @@ class Recruitment(unittest.TestCase):
         before = (len(self.store.comments), {k: dict(v) for k, v in self.store.docs.items()})
         out = self.dename()
         self.assertEqual((len(self.store.comments), {k: dict(v) for k, v in self.store.docs.items()}), before)
-        self.assertEqual({k: v for k, v in out.items() if k not in ("files_kept", "versions_kept")},
+        self.assertEqual({k: v for k, v in out.items() if not k.endswith("_kept")},
                          {"Job Applicant": 0, "Employee Referral": 0, "Interview": 0, "Interview Feedback": 0, "Job Offer": 0})
 
     def test_dename_refuses_before_the_retention_date_and_without_one(self):
         for until, why in (("2026-12-10", "retention"), ("2027-01-01", "retention"), (None, "no retention date")):
             self.store.docs[("Job Applicant", APP)]["tf_retain_until"] = until
             with self.assertRaisesRegex(_Throw, why):
-                self.dename()
+                self.dename(retain_until=until or "2026-12-01")
         self.assertEqual(self.store.docs[("Job Applicant", APP)]["applicant_name"], "Ramesh Kumar")
 
     def test_dename_refuses_a_wrong_tf_ref_a_caller_that_is_not_testifield_hr_and_bad_arguments(self):
@@ -197,6 +206,36 @@ class Recruitment(unittest.TestCase):
             with self.assertRaises(_Throw):
                 self.dename(**bad)
         self.assertEqual(self.store.comments, [])
+
+    def test_dename_refuses_a_retention_date_testifield_did_not_set(self):
+        # tf_retain_until is writable by any HR role through the API: an earlier date set on
+        # the site must not let an erasure through (PR 269 review)
+        self.store.docs[("Job Applicant", APP)]["tf_retain_until"] = "2026-11-01"
+        with self.assertRaisesRegex(_Throw, "not the retention date"):
+            self.dename(retain_until="2027-06-01")
+        for bad in (None, "", ["2026-12-01"], "not-a-date"):
+            with self.assertRaises(Exception):
+                self.dename(retain_until=bad)
+        self.assertEqual(self.store.docs[("Job Applicant", APP)]["applicant_name"], "Ramesh Kumar")
+        self.assertEqual(self.store.comments, [])
+
+    def test_dename_refuses_a_tf_user_that_is_long_or_carries_markup_or_control_characters(self):
+        for bad in ("a" * 141, "<b>asha</b>", "asha>", "asha\n", "asha\x00", "asha\x7f"):
+            with self.assertRaisesRegex(_Throw, "tf_user"):
+                self.dename(tf_user=bad)
+        self.assertEqual(self.store.comments, [])
+        self.assertEqual(self.dename(tf_user="a" * 140)["Job Applicant"], 1)
+
+    def test_dename_locks_the_applicant_and_checks_joined_after_the_other_checks(self):
+        # the Job Applicant row is read for update, and the joined check is the last before the
+        # first write, so an Employee made meanwhile is seen (PR 269 review)
+        calls = []
+        real_exists, real_has = self.f.db.exists, self.f.has_permission
+        self.f.db.exists = lambda dt, filters: (calls.append("joined"), real_exists(dt, filters))[1]
+        self.f.has_permission = lambda *a, **k: (calls.append("readable"), real_has(*a, **k))[1]
+        self.dename()
+        self.assertIn(("Job Applicant", APP), self.store.locked)
+        self.assertEqual(calls[-1], "joined")
 
     def test_dename_refuses_an_applicant_who_joined(self):
         self.store.employees_from[APP] = "EMP-9"
