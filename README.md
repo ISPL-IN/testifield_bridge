@@ -61,6 +61,20 @@ It runs only where the site's own config has `tf_sandbox: 1`, which testifield's
 `site-setup.sh` runs on every sandbox box-up. The check cancels only its own gratuities:
 its `tf_ref` prefix, its `tf_user` and the sandbox company.
 
+## The Employee sync
+
+On a site with Frappe HR (testifield#278; Testifield's spec `finance-core-bridge.md`, *The Employee sync*):
+- **`employee.upsert_employee(tf_ref, tf_user, fields, expected=None)`**, called by `testifield-hr` only. It makes or finds one Employee per Testifield worker, keyed on `tf_ref`.
+  - **Create.** Without `expected`, `fields` holds `first_name`, `company`, `date_of_joining` and, optionally, `tf_trade` and `tf_category`.
+    - A repeat with the same `tf_ref` returns the existing Employee and writes nothing. A named lock and the unique `tf_ref` make overlapping calls produce one.
+    - `gender` and `date_of_birth` are left for HR to enter in Desk, and are never sent.
+    - Every other mandatory field on the site must be set, or the call is refused.
+  - **Change.** With `expected` (the values Testifield last saw), it changes only `first_name`, `tf_trade` and `tf_category`.
+    - If Desk changed one of them since, it writes nothing and raises `EmployeeConflict`, naming the fields only.
+    - A retried change is a no-op.
+- `tf_trade` and `tf_category` are custom fields on Employee, read-only in Desk.
+- No error names a person or a value.
+
 ## Recruitment
 
 On a site with Frappe HR (testifield#257):

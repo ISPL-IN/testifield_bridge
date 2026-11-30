@@ -97,12 +97,18 @@ def setup_hr(sandbox=0):
 
 
 def extra_fields(doctype):
-    """Fields one HR doctype carries beyond tf_ref and tf_user (testifield#257): a Job
-    Applicant's retention date, set by Testifield and read by dename_applicant."""
+    """Fields one HR doctype carries beyond tf_ref and tf_user: a Job Applicant's retention
+    date (testifield#257), and an Employee's trade and category (testifield#278)."""
     if doctype == "Job Applicant":
         return [{"fieldname": "tf_retain_until", "label": "Testifield: keep until", "fieldtype": "Date",
                  "insert_after": "tf_user", "read_only": 1, "no_copy": 1,
                  "description": "Testifield's retention date for this applicant; after it, the personal fields are cleared"}]
+    if doctype == "Employee":
+        # Testifield is master of these two (testifield#278): set by upsert_employee only
+        return [{"fieldname": "tf_trade", "label": "Trade (Testifield)", "fieldtype": "Data", "length": 140,
+                 "insert_after": "tf_user", "read_only": 1, "no_copy": 1},
+                {"fieldname": "tf_category", "label": "Category (Testifield)", "fieldtype": "Data", "length": 140,
+                 "insert_after": "tf_trade", "read_only": 1, "no_copy": 1}]
     return []
 
 
