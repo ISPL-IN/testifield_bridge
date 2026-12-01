@@ -10,6 +10,10 @@ SUBMIT_EVENTS = ["after_insert", "on_submit", "on_cancel", "on_update_after_subm
 PLAIN_EVENTS = ["after_insert", "on_update"]
 
 
+# HR doctypes Testifield never writes but must hear about (testifield#279)
+WATCHED_HR_DOCTYPES = ["Salary Structure Assignment"]
+
+
 def webhook_events(doctype):
     return SUBMIT_EVENTS if frappe.get_meta(doctype).is_submittable else PLAIN_EVENTS
 
@@ -67,8 +71,10 @@ def ensure_webhooks(url=None, secret=None):
     URL and the secret come from point_webhooks; without a URL only webhooks
     that already exist are re-shaped (Frappe refuses one with no URL)."""
     from testifield_bridge.hr import hrms_installed, hr_doctypes_present
-    # the HR doctypes too, where Frappe HR runs: a decision taken in Desk reaches Testifield
-    for dt in TF_DOCTYPES + (hr_doctypes_present() if hrms_installed() else []):
+    # the HR doctypes too, where Frappe HR runs: a decision taken in Desk reaches Testifield; and
+    # a salary structure assigned in Desk, so Testifield runs its wage test on it (#279)
+    hr = (hr_doctypes_present() + [d for d in WATCHED_HR_DOCTYPES if frappe.db.exists("DocType", d)]) if hrms_installed() else []
+    for dt in TF_DOCTYPES + hr:
         for ev in webhook_events(dt):
             name = f"TF {dt} {ev}"
             if frappe.db.exists("Webhook", name):
@@ -86,11 +92,14 @@ def ensure_webhooks(url=None, secret=None):
             # The webhook renders with the document as plain data in Frappe's
             # sandbox (no doc.as_json()); every value goes in through `tojson`
             # (webhook_body), so the body is valid JSON whatever a name holds.
-            wh.webhook_json = body_template(ev, whole_doc=dt in TF_DOCTYPES)
+            wh.webhook_json = body_template(ev, whole_doc=dt in TF_DOCTYPES, doctype=dt)
             # an HR record reaches Testifield only if Testifield made it (its tf_ref): never
             # an applicant, an employee or a claim entered in Desk (a Job Applicant's name
             # is an email address)
-            wh.condition = "" if dt in TF_DOCTYPES else "doc.tf_ref"
+            # A salary structure assignment is made in Desk, so it carries no tf_ref: all of them
+            # are sent (an employee id and a structure name, no amount), and Testifield ignores an
+            # employee it does not know; a webhook condition cannot look up the Employee
+            wh.condition = "" if dt in TF_DOCTYPES or dt in WATCHED_HR_DOCTYPES else "doc.tf_ref"
             wh.set("webhook_headers", [])
             wh.append("webhook_headers", {"key": "Content-Type", "value": "application/json"})
             wh.enable_security = 1

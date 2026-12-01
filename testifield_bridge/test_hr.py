@@ -315,6 +315,31 @@ class HrBridge(unittest.TestCase):
         self.assertEqual(hooks["Gratuity"]["condition"], "doc.tf_ref")
         self.assertEqual(hooks["Purchase Receipt"]["condition"], "")
 
+    def test_the_employee_and_salary_structure_assignment_webhooks_carry_their_own_fields(self):
+        # #279: the Employee's twelve fields; a salary structure assigned in Desk reaches Testifield
+        # (no tf_ref on it, so no condition), its body without base or amount
+        import importlib
+        import testifield_bridge
+        for m in ("setup", "api"):
+            sys.modules.pop(f"testifield_bridge.{m}", None)
+            if hasattr(testifield_bridge, m):
+                delattr(testifield_bridge, m)
+        setup = importlib.import_module("testifield_bridge.setup")
+        _Doc.get_password = lambda self, *a, **k: None
+        self.frappe.get_meta = lambda dt: types.SimpleNamespace(is_submittable=dt in ("Purchase Receipt", "Salary Structure Assignment"))
+        self.store.doctypes = set(self.store.doctypes) | {"Salary Structure Assignment"}
+        self.addCleanup(lambda: delattr(_Doc, "get_password"))
+        setup.ensure_webhooks(url="https://tf.example/api/finance/webhook", secret="s")
+        hooks = {(d["webhook_doctype"], d["webhook_docevent"]): d for (t, _n), d in self.store.docs.items() if t == "Webhook"}
+        emp = hooks[("Employee", "on_update")]
+        self.assertEqual(emp["condition"], "doc.tf_ref")
+        self.assertIn("date_of_birth", emp["webhook_json"])
+        self.assertNotIn("approval_status", emp["webhook_json"])
+        ssa = hooks[("Salary Structure Assignment", "on_submit")]
+        self.assertEqual(ssa["condition"], "")
+        self.assertIn("salary_structure", ssa["webhook_json"])
+        self.assertNotIn("base", ssa["webhook_json"].replace("salary_structure", ""))
+
     def _fields_stub(self, shared_counts):
         made = {}
         cf = types.ModuleType("frappe.custom.doctype.custom_field.custom_field")

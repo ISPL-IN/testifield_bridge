@@ -75,6 +75,9 @@ On a site with Frappe HR (testifield#278; Testifield's spec `finance-core-bridge
     - A retried change is a no-op.
     - It needs write permission on the Employee, reads the row for update, and writes the fields with `set_value`: no full save, so no Employee hooks (a linked Desk user's roles are left alone) and no Version row keeping an earlier name. An Info comment naming the fields and the actor is the change log.
 - `tf_trade` and `tf_category` are custom fields on Employee, read-only in Desk.
+- **Webhooks back** (testifield#279):
+  - The Employee's body carries exactly twelve fields: designation, department, grade, reports_to, date_of_joining, relieving_date, status, first_name, tf_trade, tf_category, date_of_birth and gender. It never carries bank, PAN, UAN, ESI, salary or address. As for every HR doctype, it is sent only for an Employee carrying a `tf_ref`.
+  - A Salary Structure Assignment sends `employee` and `salary_structure` only, never `base` or an amount, so Testifield can run its wage test on a structure assigned in Desk. Such an assignment has no `tf_ref`, so every one is sent, and Testifield ignores an employee it does not know.
 - No error names a person or a value.
 
 ## Recruitment

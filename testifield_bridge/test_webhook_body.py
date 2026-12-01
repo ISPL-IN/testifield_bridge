@@ -56,5 +56,41 @@ class WebhookBody(unittest.TestCase):
         self.assertEqual(body["tf_ref"], "w:1")
 
 
+    def test_the_employee_body_carries_exactly_its_twelve_fields(self):
+        # finance-core-bridge.md, The Employee sync, 2 (#279); date_of_birth and gender as read
+        # copies (Ashish, #286); never bank, PAN, UAN, ESI, salary or address
+        doc = {"doctype": "Employee", "name": "HR-EMP-00001", "modified": "m", "docstatus": 0, "tf_ref": "worker:41",
+               "designation": "Lineman", "department": "Field", "grade": "G2", "reports_to": "HR-EMP-00002",
+               "date_of_joining": "2026-12-01", "relieving_date": None, "status": "Active", "first_name": 'Ram "R"\nesh',
+               "tf_trade": "Lineman", "tf_category": "skilled", "date_of_birth": "1990-01-01", "gender": "Male",
+               "bank_ac_no": "123456789", "pan_number": "ABCDE1234F", "ctc": 600000, "current_address": "12 Main Rd",
+               "personal_email": "a@b.c", "tf_user": "person:7"}
+        text = ENV.from_string(body_template("on_update", whole_doc=False, doctype="Employee")).render(doc=doc)
+        body = json.loads(text)
+        self.assertEqual(sorted(body["doc"]), sorted(["designation", "department", "grade", "reports_to", "date_of_joining",
+                                                      "relieving_date", "status", "first_name", "tf_trade", "tf_category",
+                                                      "date_of_birth", "gender"]))
+        self.assertEqual(body["doc"]["first_name"], 'Ram "R"\nesh')
+        for secret in ("123456789", "ABCDE1234F", "600000", "12 Main Rd", "a@b.c"):
+            self.assertNotIn(secret, text)
+        self.assertEqual(sorted(body), ["doc", "docstatus", "doctype", "event", "modified", "name", "tf_ref"])
+
+    def test_a_salary_structure_assignment_body_carries_no_amount(self):
+        doc = {"doctype": "Salary Structure Assignment", "name": "HR-SSA-1", "modified": "m", "docstatus": 1, "tf_ref": None,
+               "employee": "HR-EMP-00001", "salary_structure": "Site staff 2026", "base": 21000, "variable": 3000,
+               "from_date": "2026-12-01", "company": "INOV"}
+        text = ENV.from_string(body_template("on_submit", whole_doc=False, doctype="Salary Structure Assignment")).render(doc=doc)
+        body = json.loads(text)
+        self.assertEqual(body["doc"], {"employee": "HR-EMP-00001", "salary_structure": "Site staff 2026"})
+        for amount in ("21000", "3000"):
+            self.assertNotIn(amount, text)
+
+    def test_other_hr_doctypes_keep_the_decision_fields(self):
+        doc = {"doctype": "Gratuity", "name": "G-1", "modified": "m", "docstatus": 1, "tf_ref": "g:1", "amount": 50000,
+               "employee": "HR-EMP-00001", "status": "Paid", "tf_user": "person:7"}
+        body = json.loads(ENV.from_string(body_template("on_submit", whole_doc=False, doctype="Gratuity")).render(doc=doc))
+        self.assertEqual(sorted(body["doc"]), ["approval_status", "employee", "status", "tf_user"])
+
+
 if __name__ == "__main__":
     unittest.main()
