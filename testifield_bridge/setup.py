@@ -15,6 +15,8 @@ WATCHED_HR_DOCTYPES = ["Salary Structure Assignment"]
 
 
 def webhook_events(doctype):
+    if doctype in WATCHED_HR_DOCTYPES:
+        return ["on_submit", "on_cancel"]      # a submitted assignment only, never a draft (PR 297 review)
     return SUBMIT_EVENTS if frappe.get_meta(doctype).is_submittable else PLAIN_EVENTS
 
 # The least roles the posting map needs. Nothing about HR, nothing about
@@ -96,10 +98,10 @@ def ensure_webhooks(url=None, secret=None):
             # an HR record reaches Testifield only if Testifield made it (its tf_ref): never
             # an applicant, an employee or a claim entered in Desk (a Job Applicant's name
             # is an email address)
-            # A salary structure assignment is made in Desk, so it carries no tf_ref: all of them
-            # are sent (an employee id and a structure name, no amount), and Testifield ignores an
-            # employee it does not know; a webhook condition cannot look up the Employee
-            wh.condition = "" if dt in TF_DOCTYPES or dt in WATCHED_HR_DOCTYPES else "doc.tf_ref"
+            # A salary structure assignment is made in Desk and carries no tf_ref of its own; it is
+            # sent only for an Employee Testifield made, whose tf_ref Frappe fetches onto it
+            # (tf_employee_ref): a webhook condition sees only doc and utils (PR 297 review)
+            wh.condition = "" if dt in TF_DOCTYPES else ('doc.get("tf_employee_ref")' if dt in WATCHED_HR_DOCTYPES else "doc.tf_ref")
             wh.set("webhook_headers", [])
             wh.append("webhook_headers", {"key": "Content-Type", "value": "application/json"})
             wh.enable_security = 1

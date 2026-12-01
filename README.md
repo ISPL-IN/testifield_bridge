@@ -77,7 +77,7 @@ On a site with Frappe HR (testifield#278; Testifield's spec `finance-core-bridge
 - `tf_trade` and `tf_category` are custom fields on Employee, read-only in Desk.
 - **Webhooks back** (testifield#279):
   - The Employee's body carries exactly twelve fields: designation, department, grade, reports_to, date_of_joining, relieving_date, status, first_name, tf_trade, tf_category, date_of_birth and gender. It never carries bank, PAN, UAN, ESI, salary or address. As for every HR doctype, it is sent only for an Employee carrying a `tf_ref`.
-  - A Salary Structure Assignment sends `employee` and `salary_structure` only, never `base` or an amount, so Testifield can run its wage test on a structure assigned in Desk. Such an assignment has no `tf_ref`, so every one is sent, and Testifield ignores an employee it does not know.
+  - A Salary Structure Assignment sends `employee`, `salary_structure` and `tf_employee_ref`, never `base` or an amount, so Testifield can run its wage test on a structure assigned in Desk. It is sent on submit and cancel only, and only for an Employee Testifield made: `tf_employee_ref` is a read-only field that Frappe fetches from the Employee's `tf_ref` on each save. The webhook's condition is `doc.get("tf_employee_ref")`, which reads a missing field as empty rather than failing the submit. A webhook condition can't look up the Employee.
 - No error names a person or a value.
 
 ## Recruitment

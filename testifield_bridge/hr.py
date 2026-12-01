@@ -132,13 +132,20 @@ def ensure_hr_custom_fields(strict=False):
              "insert_after": "tf_ref", "read_only": 1, "no_copy": 1,
              "description": "Who in Testifield decided this (the real approver; the submitter is the integration user)"},
         ] + extra_fields(dt)
+    # a salary structure assigned in Desk carries its Employee's tf_ref, fetched by Frappe on each
+    # save, so its webhook goes only for an Employee Testifield made (testifield#279, PR 297 review)
+    if frappe.db.exists("DocType", "Salary Structure Assignment"):
+        fields["Salary Structure Assignment"] = [
+            {"fieldname": "tf_employee_ref", "label": "Testifield ref (employee)", "fieldtype": "Data", "length": 140,
+             "insert_after": "employee", "fetch_from": "employee.tf_ref", "read_only": 1, "no_copy": 1,
+             "description": "The employee's Testifield ref, fetched from the Employee: set means Testifield knows this person"}]
     # tf_ref becomes unique only where no two records share a value. tf_ref is read-only
     # and set only by Testifield, so an empty string there is a blank, not a key: the
     # count is checked over non-empty values, and Frappe stores an empty unique field as
     # NULL from then on. Nothing is rewritten.
     shared = {}
     for dt in fields:
-        if frappe.db.has_column(dt, "tf_ref"):
+        if any(f["fieldname"] == "tf_ref" for f in fields[dt]) and frappe.db.has_column(dt, "tf_ref"):
             n = frappe.db.sql(f"select count(*) from (select tf_ref from `tab{dt}` where ifnull(tf_ref, '') != '' group by tf_ref having count(*) > 1) d")[0][0]
             blank = frappe.db.sql(f"select count(*) from `tab{dt}` where tf_ref = ''")[0][0]
             if n or blank > 1:
