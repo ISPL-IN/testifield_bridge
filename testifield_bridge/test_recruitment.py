@@ -284,6 +284,22 @@ class Recruitment(unittest.TestCase):
         self.assertEqual([x for x in self.store.locked if x[0] == "Employee"],
                          [("Employee", {"job_applicant": APP})] * 2)
 
+    def test_a_failure_part_way_through_the_writes_rolls_them_all_back(self):
+        # outside a web request (bench execute) nothing else would roll them back (PR 269 review)
+        self.store.snap()
+        real_set, n = self.f.db.set_value, []
+        def fail_on_third(dt, name, values, update_modified=True):
+            n.append(1)
+            if len(n) == 3:
+                raise RuntimeError("disk full")
+            real_set(dt, name, values, update_modified)
+        self.f.db.set_value = fail_on_third
+        with self.assertRaises(RuntimeError):
+            self.dename()
+        self.assertEqual(self.store.rollbacks, 1)
+        self.assertEqual(self.store.commits, 0)
+        self.assertEqual(self.store.docs[("Job Applicant", APP)]["applicant_name"], "Ramesh Kumar")
+
     def test_dename_refuses_an_applicant_who_joined(self):
         self.store.employees_from[APP] = "EMP-9"
         with self.assertRaisesRegex(_Throw, "joined"):
@@ -319,11 +335,11 @@ class Recruitment(unittest.TestCase):
         with self.assertRaises(self.f.PermissionError):
             self.dename()
 
-    def test_job_applicant_carries_a_retention_date_field_and_no_other_doctype_does(self):
+    def test_job_applicant_carries_a_retention_date_field_and_offer_and_interview_carry_none(self):
         hr = importlib.import_module("testifield_bridge.hr")
         (f,) = hr.extra_fields("Job Applicant")
         self.assertEqual((f["fieldname"], f["fieldtype"], f["read_only"]), ("tf_retain_until", "Date", 1))
-        for dt in ("Job Offer", "Employee", "Interview"):
+        for dt in ("Job Offer", "Interview"):
             self.assertEqual(hr.extra_fields(dt), [])
 
     def test_the_cv_files_are_kept_until_ashish_decides(self):

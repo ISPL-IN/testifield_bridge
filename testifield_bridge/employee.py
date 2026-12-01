@@ -1,0 +1,184 @@
+"""The Employee sync, part 1 (testifield#278; finance-core-bridge.md, The Employee sync, 1).
+
+One Employee per own-staff worker, found or made by tf_ref (the worker's id). Testifield is
+master of three fields only: first_name, tf_trade and tf_category; company and the date of
+joining are set once, when the Employee is made. A change carries the values Testifield last
+saw, and is refused, writing nothing, where Desk changed one since: Testifield then raises the
+conflict for HR with both values, which it holds. No error names a person or a value.
+"""
+import datetime
+import hashlib
+import json
+import re
+
+import frappe
+from frappe import _
+
+from testifield_bridge import hr
+from testifield_bridge.recruitment import _tf_user
+
+MASTERED = ("first_name", "tf_trade", "tf_category")      # Testifield's, on creation and on change
+AT_CREATION = ("company", "date_of_joining")              # Testifield's once; Frappe HR's from then on
+NEEDED_AT_CREATION = ("first_name", "company", "date_of_joining")
+# mandatory on ERPNext's Employee, but entered by HR in Desk on day one against the originals
+# (Ashish, PR 274): the only fields the insert may leave empty
+LEFT_TO_HR = ("gender", "date_of_birth")
+
+
+class EmployeeConflict(frappe.ValidationError):
+    """A field Testifield is master of was changed in Desk since Testifield last saw it."""
+
+
+def _values(fields):
+    """Each value checked before anything is written (PR 289 reviews): the name, trade and
+    category trimmed, never blank, at most 140 characters, without control characters or < >;
+    the date of joining an ISO date."""
+    out = dict(fields)
+    for k in MASTERED:
+        if k in out:
+            v = out[k].strip()
+            if len(v) > 140 or any(hr.unsafe_char(c) for c in v):
+                frappe.throw(_("{0} must be at most 140 characters, without control characters or < >").format(k))
+            if not v:
+                frappe.throw(_("{0} may not be blank").format(k))
+            out[k] = v
+    if "date_of_joining" in out:
+        try:
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", out["date_of_joining"]):
+                raise ValueError
+            datetime.date.fromisoformat(out["date_of_joining"])
+        except ValueError:
+            frappe.throw(_("date_of_joining must be a date, YYYY-MM-DD"))
+    return out
+
+
+def _missing(doc):
+    """What Frappe's own check finds missing on the document, conditional fields (mandatory_depends_on)
+    included, apart from the two HR enters: ignore_mandatory skips them all, so this runs first."""
+    return sorted(f for f, _msg in doc._get_missing_mandatory_fields() if f not in LEFT_TO_HR)
+
+
+def _plain(value, what):
+    """A dict of text values, given as a dict or as its JSON."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            frappe.throw(_("{0} must be an object of text values").format(what))
+    if not isinstance(value, dict):
+        frappe.throw(_("{0} must be an object of text values").format(what))
+    for k, v in value.items():
+        if not isinstance(v, str):
+            frappe.throw(_("{0}: {1} must be a single text value").format(what, k))
+    return value
+
+
+@frappe.whitelist()
+def upsert_employee(tf_ref, tf_user, fields, expected=None):
+    """Find the Employee carrying tf_ref, or make it. Without expected it is the create (a repeat
+    returns the Employee and writes nothing); with expected it is a change of the three fields
+    Testifield is master of, refused over a Desk edit."""
+    hr._caller_is_hr_user()
+    hr._ref(tf_ref, "tf_ref")
+    _tf_user(tf_user)
+    fields = _plain(fields, "fields")
+    if expected is not None:
+        expected = _plain(expected, "expected")
+    extra = sorted(set(fields) - set(MASTERED) - set(AT_CREATION))
+    if extra:
+        frappe.throw(_("Employee does not accept {0} from Testifield").format(extra))
+    fields = _values(fields)
+    field = frappe.get_meta("Employee").get_field("tf_ref")
+    if not field or not field.unique:
+        frappe.throw(_("Employee: tf_ref is not unique on this site (see the error log); a person must clean it first"))
+
+    lock = "tf:" + hashlib.sha1(f"Employee\0{tf_ref}".encode()).hexdigest()
+    if not frappe.db.sql("select get_lock(%s, 10)", lock)[0][0]:
+        frappe.throw(_("another call for {0} is running; retry").format(tf_ref))
+    try:
+        name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name", for_update=True)
+        if expected is None:
+            if not name:
+                return _make(tf_ref, tf_user, fields)
+            hr._readable("Employee", name, "employee")      # a found id is checked as a change checks it
+            return {"employee": name, "created": False}
+        if not name:
+            frappe.throw(_("no Employee carries tf_ref {0}: nothing to change").format(tf_ref))
+        return _change(name, tf_user, fields, expected)
+    finally:
+        frappe.db.sql("select release_lock(%s)", lock)
+
+
+def _make(tf_ref, tf_user, fields):
+    missing = [f for f in NEEDED_AT_CREATION if not fields.get(f)]
+    if missing:
+        frappe.throw(_("an Employee is made only with {0}").format(missing))
+    hr._readable("Company", fields["company"], "company")
+    # the insert goes past permissions: testifield-hr must hold create on Employee (PR 289 review)
+    if not frappe.has_permission("Employee", "create", user=hr.HR_USER):
+        frappe.throw(_("{0} may not create an Employee").format(hr.HR_USER), frappe.PermissionError)
+    new = frappe.new_doc("Employee")
+    new.update(fields)
+    new.tf_ref = tf_ref
+    new.tf_user = tf_user
+    # ignore_mandatory lets the two HR fields be empty, and would skip any other: Frappe's own check
+    # is asked first, and a site that requires one more (even conditionally) refuses, naming it
+    unset = _missing(new)
+    if unset:
+        frappe.throw(_("Employee on this site also requires {0}, which Testifield does not send").format(unset))
+    new.flags.ignore_permissions = True
+    new.flags.ignore_mandatory = True
+    try:
+        new.insert()
+    except frappe.DuplicateEntryError:
+        # the unique tf_ref: a row an overlapping call made is the one, as a retry would find it
+        frappe.db.rollback()
+        name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name")
+        if not name:
+            raise
+        hr._readable("Employee", name, "employee")
+        return {"employee": name, "created": False}
+    except Exception:
+        frappe.db.rollback()    # any other failure, outside a web request too, leaves nothing behind
+        raise
+    frappe.db.commit()          # before the lock goes: the next caller must see this row
+    return {"employee": new.name, "created": True}
+
+
+def _change(name, tf_user, fields, expected):
+    once = sorted(set(fields) & set(AT_CREATION))
+    if once:
+        frappe.throw(_("{0} is set by Testifield only when the Employee is made").format(once))
+    if set(expected) != set(fields):
+        frappe.throw(_("a change names in expected exactly the fields it sends"))
+    # trimmed as the values are, so a stray space is no Desk edit (PR 289 reviews)
+    expected = {k: (v.strip() if k in MASTERED else v) for k, v in expected.items()}
+    hr._readable("Employee", name, "employee")
+    # the write goes past permissions: testifield-hr must hold write on this Employee (PR 289 review)
+    if not frappe.has_permission("Employee", "write", doc=name, user=hr.HR_USER):
+        frappe.throw(_("{0} may not change Employee {1}").format(hr.HR_USER, name), frappe.PermissionError)
+    row = frappe.db.get_value("Employee", name, list(fields) + ["middle_name", "last_name"], as_dict=True, for_update=True)
+    now = {f: (getattr(row, f, None) or "") for f in fields}
+    if all(now[f] == fields[f] for f in fields):
+        return {"employee": name, "created": False, "changed": []}     # a retry: already so
+    stale = sorted(f for f in fields if now[f] != expected[f])
+    if stale:
+        frappe.throw(_("Employee {0}: {1} changed since Testifield last saw it; nothing written").format(name, stale),
+                     EmployeeConflict)
+    changed = sorted(f for f in fields if now[f] != fields[f])
+    values = {f: fields[f] for f in changed}
+    if "first_name" in values:
+        # what Employee's own validate would make of it, since no save runs
+        values["employee_name"] = " ".join(x for x in (values["first_name"], row.middle_name, row.last_name) if x)
+    # set_value, never a full save (PR 289 review): Employee's hooks would give a linked Desk user
+    # back a role HR removed, and a Version row would keep the earlier name out of Testifield's
+    # erasure. The Info comment, naming the fields and the actor only, is the change log; tf_user
+    # stays who made the Employee. The change lands with its comment or not at all.
+    try:
+        frappe.db.set_value("Employee", name, values, update_modified=True)
+        frappe.get_doc("Employee", name).add_comment("Info", f"changed by Testifield ({', '.join(changed)}) by {tf_user}")
+    except Exception:
+        frappe.db.rollback()
+        raise
+    frappe.db.commit()
+    return {"employee": name, "created": False, "changed": changed}

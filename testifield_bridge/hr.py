@@ -97,12 +97,18 @@ def setup_hr(sandbox=0):
 
 
 def extra_fields(doctype):
-    """Fields one HR doctype carries beyond tf_ref and tf_user (testifield#257): a Job
-    Applicant's retention date, set by Testifield and read by dename_applicant."""
+    """Fields one HR doctype carries beyond tf_ref and tf_user: a Job Applicant's retention
+    date (testifield#257), and an Employee's trade and category (testifield#278)."""
     if doctype == "Job Applicant":
         return [{"fieldname": "tf_retain_until", "label": "Testifield: keep until", "fieldtype": "Date",
                  "insert_after": "tf_user", "read_only": 1, "no_copy": 1,
                  "description": "Testifield's retention date for this applicant; after it, the personal fields are cleared"}]
+    if doctype == "Employee":
+        # Testifield is master of these two (testifield#278): set by upsert_employee only
+        return [{"fieldname": "tf_trade", "label": "Trade (Testifield)", "fieldtype": "Data", "length": 140,
+                 "insert_after": "tf_user", "read_only": 1, "no_copy": 1},
+                {"fieldname": "tf_category", "label": "Category (Testifield)", "fieldtype": "Data", "length": 140,
+                 "insert_after": "tf_trade", "read_only": 1, "no_copy": 1}]
     return []
 
 
@@ -291,6 +297,20 @@ ALLOWED_FIELDS = {
 def _caller_is_hr_user():
     if frappe.session.user != HR_USER:
         frappe.throw(_("Only {0} may call this method").format(HR_USER), frappe.PermissionError)
+
+
+# Devanagari and the other Indic scripts need the zero-width joiner and non-joiner in some words, and
+# Urdu or Arabic names may carry the left-to-right and right-to-left marks; the overrides and
+# isolates stay refused (PR 289 reviews)
+JOINERS = {"\u200c", "\u200d", "\u200e", "\u200f"}
+
+
+def unsafe_char(c):
+    """A character no name, trade or Testifield user may hold: a control or format character (C0,
+    C1, a bidi override or isolate, a zero-width space), a line or paragraph separator, or markup;
+    only the two joiners and the two directional marks pass (PR 289 reviews)."""
+    import unicodedata
+    return c in "<>" or (unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") and c not in JOINERS)
 
 
 def _ref(value, what):

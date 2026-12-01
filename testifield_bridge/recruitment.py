@@ -61,7 +61,7 @@ def _tf_user(value):
     """The Testifield user named in the comment on five documents: the length of the field
     that holds it (140), no control character and no markup (PR 269 review)."""
     hr._ref(value, "tf_user")
-    if len(value) > 140 or any(ord(c) < 32 or ord(c) == 127 or c in "<>" for c in value):
+    if len(value) > 140 or any(hr.unsafe_char(c) for c in value):
         frappe.throw(_("tf_user must be at most 140 characters, without control characters or < >"))
     return value
 
@@ -119,31 +119,33 @@ def dename_applicant(job_applicant, tf_ref, tf_user, retain_until):
     _not_joined(job_applicant)
 
     stamp = f"de-named (retention) on {today()} by {tf_user}"
-    out = {}
-    for dt, names in targets.items():
-        changed = 0
-        for name in names:
-            now = frappe.db.get_value(dt, name, list(CLEAR[dt]), as_dict=True)
-            if all((getattr(now, f) or None) == v for f, v in CLEAR[dt].items()):
-                continue                    # already de-named: nothing changes, no second comment
-            # the documents are submitted, and Job Applicant's own checks need a name and an
-            # email: set_value writes only these fields, and the comment is the change-log row
-            frappe.db.set_value(dt, name, CLEAR[dt], update_modified=True)
-            frappe.get_doc(dt, name).add_comment("Info", stamp)
-            changed += 1
-        out[dt] = changed
-    # what still holds the person and is kept (Ashish, 30 Nov: delete nothing), counted so the
-    # result never reads as complete: the CV files, the change history Frappe keeps (an earlier
-    # name, email or feedback text is in a Version), and the emails to or from the applicant
-    every = [n for names in targets.values() for n in names]
-    out["files_kept"] = len(frappe.get_all("File", filters={
-        "attached_to_doctype": ["in", list(targets)], "attached_to_name": ["in", every]}, pluck="name"))
-    out["versions_kept"] = len(frappe.get_all("Version", filters={
-        "ref_doctype": ["in", list(targets)], "docname": ["in", every]}, pluck="name"))
-    out["communications_kept"] = len(frappe.get_all("Communication", filters={
-        "reference_doctype": ["in", list(targets)], "reference_name": ["in", every]}, pluck="name"))
-    # the lock is on the Job Applicant only: an Employee made during the writes undoes them all
+    # any failure from the first write on (an Employee made meanwhile, or an error part-way
+    # through) rolls every write back, in a web request or not (PR 269 reviews)
     try:
+        out = {}
+        for dt, names in targets.items():
+            changed = 0
+            for name in names:
+                now = frappe.db.get_value(dt, name, list(CLEAR[dt]), as_dict=True)
+                if all((getattr(now, f) or None) == v for f, v in CLEAR[dt].items()):
+                    continue                    # already de-named: nothing changes, no second comment
+                # the documents are submitted, and Job Applicant's own checks need a name and an
+                # email: set_value writes only these fields, and the comment is the change-log row
+                frappe.db.set_value(dt, name, CLEAR[dt], update_modified=True)
+                frappe.get_doc(dt, name).add_comment("Info", stamp)
+                changed += 1
+            out[dt] = changed
+        # what still holds the person and is kept (Ashish, 30 Nov: delete nothing), counted so the
+        # result never reads as complete: the CV files, the change history Frappe keeps (an earlier
+        # name, email or feedback text is in a Version), and the emails to or from the applicant
+        every = [n for names in targets.values() for n in names]
+        out["files_kept"] = len(frappe.get_all("File", filters={
+            "attached_to_doctype": ["in", list(targets)], "attached_to_name": ["in", every]}, pluck="name"))
+        out["versions_kept"] = len(frappe.get_all("Version", filters={
+            "ref_doctype": ["in", list(targets)], "docname": ["in", every]}, pluck="name"))
+        out["communications_kept"] = len(frappe.get_all("Communication", filters={
+            "reference_doctype": ["in", list(targets)], "reference_name": ["in", every]}, pluck="name"))
+        # the lock is on the Job Applicant only: an Employee made during the writes undoes them all
         _not_joined(job_applicant)
     except Exception:
         frappe.db.rollback()
