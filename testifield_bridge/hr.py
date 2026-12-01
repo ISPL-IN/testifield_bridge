@@ -145,7 +145,7 @@ def ensure_hr_custom_fields(strict=False):
     # NULL from then on. Nothing is rewritten.
     shared = {}
     for dt in fields:
-        if fields[dt][0]["fieldname"] == "tf_ref" and frappe.db.has_column(dt, "tf_ref"):
+        if any(f["fieldname"] == "tf_ref" for f in fields[dt]) and frappe.db.has_column(dt, "tf_ref"):
             n = frappe.db.sql(f"select count(*) from (select tf_ref from `tab{dt}` where ifnull(tf_ref, '') != '' group by tf_ref having count(*) > 1) d")[0][0]
             blank = frappe.db.sql(f"select count(*) from `tab{dt}` where tf_ref = ''")[0][0]
             if n or blank > 1:

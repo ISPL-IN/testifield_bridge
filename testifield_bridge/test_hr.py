@@ -338,9 +338,9 @@ class HrBridge(unittest.TestCase):
         ssa = hooks[("Salary Structure Assignment", "on_submit")]
         # only an assignment to an Employee Testifield made: its tf_ref, fetched onto the assignment
         # (a webhook condition sees only doc and utils, PR 297 review)
-        self.assertEqual(ssa["condition"], "doc.tf_employee_ref")
-        self.assertIn("salary_structure", ssa["webhook_json"])
-        self.assertNotIn("base", ssa["webhook_json"].replace("salary_structure", ""))
+        # doc.get, not doc.tf_employee_ref: a site whose field is missing reads it as empty, never
+        # raises inside the Desk submit (PR 297 review); the body itself is pinned in test_webhook_body
+        self.assertEqual(ssa["condition"], 'doc.get("tf_employee_ref")')
         # a submitted assignment only: never a draft (PR 297 review)
         self.assertEqual(sorted(ev for dt, ev in hooks if dt == "Salary Structure Assignment"), ["on_cancel", "on_submit"])
 

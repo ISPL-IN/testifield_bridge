@@ -101,7 +101,7 @@ def ensure_webhooks(url=None, secret=None):
             # A salary structure assignment is made in Desk and carries no tf_ref of its own; it is
             # sent only for an Employee Testifield made, whose tf_ref Frappe fetches onto it
             # (tf_employee_ref): a webhook condition sees only doc and utils (PR 297 review)
-            wh.condition = "" if dt in TF_DOCTYPES else ("doc.tf_employee_ref" if dt in WATCHED_HR_DOCTYPES else "doc.tf_ref")
+            wh.condition = "" if dt in TF_DOCTYPES else ('doc.get("tf_employee_ref")' if dt in WATCHED_HR_DOCTYPES else "doc.tf_ref")
             wh.set("webhook_headers", [])
             wh.append("webhook_headers", {"key": "Content-Type", "value": "application/json"})
             wh.enable_security = 1
