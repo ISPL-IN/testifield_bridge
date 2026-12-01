@@ -336,9 +336,21 @@ class HrBridge(unittest.TestCase):
         self.assertIn("date_of_birth", emp["webhook_json"])
         self.assertNotIn("approval_status", emp["webhook_json"])
         ssa = hooks[("Salary Structure Assignment", "on_submit")]
-        self.assertEqual(ssa["condition"], "")
+        # only an assignment to an Employee Testifield made: its tf_ref, fetched onto the assignment
+        # (a webhook condition sees only doc and utils, PR 297 review)
+        self.assertEqual(ssa["condition"], "doc.tf_employee_ref")
         self.assertIn("salary_structure", ssa["webhook_json"])
         self.assertNotIn("base", ssa["webhook_json"].replace("salary_structure", ""))
+        # a submitted assignment only: never a draft (PR 297 review)
+        self.assertEqual(sorted(ev for dt, ev in hooks if dt == "Salary Structure Assignment"), ["on_cancel", "on_submit"])
+
+    def test_a_salary_structure_assignment_carries_its_employee_tf_ref_fetched_read_only(self):
+        made, _logged = self._fields_stub({})
+        self.store.doctypes = set(self.store.doctypes) | {"Salary Structure Assignment"}
+        self.hr.ensure_hr_custom_fields()
+        (f,) = made["Salary Structure Assignment"]
+        self.assertEqual((f["fieldname"], f["fetch_from"], f["read_only"], f["fieldtype"]),
+                         ("tf_employee_ref", "employee.tf_ref", 1, "Data"))
 
     def _fields_stub(self, shared_counts):
         made = {}
