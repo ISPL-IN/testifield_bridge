@@ -21,7 +21,7 @@ DECISION_FIELDS = ("tf_user", "employee", "status", "approval_status")
 HR_BODY_FIELDS = {
     "Employee": ("designation", "department", "grade", "reports_to", "date_of_joining", "relieving_date",
                  "status", "first_name", "tf_trade", "tf_category", "date_of_birth", "gender"),
-    "Salary Structure Assignment": ("employee", "salary_structure"),
+    "Salary Structure Assignment": ("employee", "salary_structure", "tf_employee_ref"),
 }
 
 

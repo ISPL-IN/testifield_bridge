@@ -81,7 +81,7 @@ class WebhookBody(unittest.TestCase):
                "from_date": "2026-12-01", "company": "INOV"}
         text = ENV.from_string(body_template("on_submit", whole_doc=False, doctype="Salary Structure Assignment")).render(doc=doc)
         body = json.loads(text)
-        self.assertEqual(body["doc"], {"employee": "HR-EMP-00001", "salary_structure": "Site staff 2026"})
+        self.assertEqual(body["doc"], {"employee": "HR-EMP-00001", "salary_structure": "Site staff 2026", "tf_employee_ref": None})
         for amount in ("21000", "3000"):
             self.assertNotIn(amount, text)
 
