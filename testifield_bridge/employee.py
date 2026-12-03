@@ -39,7 +39,7 @@ def _values(fields):
             v = out[k].strip()
             if len(v) > 140 or any(hr.unsafe_char(c) for c in v):
                 frappe.throw(_("{0} must be at most 140 characters, without control characters or < >").format(k))
-            if not v:
+            if not any(hr.visible(c) for c in v):     # a Hangul filler alone is blank (testifield#291)
                 frappe.throw(_("{0} may not be blank").format(k))
             out[k] = v
     if "date_of_joining" in out:
@@ -73,7 +73,7 @@ def _plain(value, what):
     return value
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])     # a name never rides in a URL a web server logs (testifield#291)
 def upsert_employee(tf_ref, tf_user, fields, expected=None):
     """Find the Employee carrying tf_ref, or make it. Without expected it is the create (a repeat
     returns the Employee and writes nothing); with expected it is a change of the three fields
@@ -86,7 +86,7 @@ def upsert_employee(tf_ref, tf_user, fields, expected=None):
         expected = _plain(expected, "expected")
     extra = sorted(set(fields) - set(MASTERED) - set(AT_CREATION))
     if extra:
-        frappe.throw(_("Employee does not accept {0} from Testifield").format(extra))
+        frappe.throw(_("Employee does not accept {0} of the fields sent from Testifield").format(len(extra)))
     fields = _values(fields)
     field = frappe.get_meta("Employee").get_field("tf_ref")
     if not field or not field.unique:
@@ -101,12 +101,23 @@ def upsert_employee(tf_ref, tf_user, fields, expected=None):
             if not name:
                 return _make(tf_ref, tf_user, fields)
             hr._readable("Employee", name, "employee")      # a found id is checked as a change checks it
-            return {"employee": name, "created": False}
+            return _repeat(name, fields)
         if not name:
             frappe.throw(_("no Employee carries tf_ref {0}: nothing to change").format(tf_ref))
         return _change(name, tf_user, fields, expected)
     finally:
         frappe.db.sql("select release_lock(%s)", lock)
+
+
+def _repeat(name, fields):
+    """A repeat create writes nothing; where what it sent differs from what the Employee holds, it says
+    which fields (names only, never a value), so Testifield can notice drift (testifield#291)."""
+    row = frappe.db.get_value("Employee", name, list(fields), as_dict=True) or {}
+    differs = sorted(f for f in fields if str(getattr(row, f, None) or "") != fields[f])
+    out = {"employee": name, "created": False}
+    if differs:
+        out["differs"] = differs
+    return out
 
 
 def _make(tf_ref, tf_user, fields):
@@ -137,7 +148,7 @@ def _make(tf_ref, tf_user, fields):
         if not name:
             raise
         hr._readable("Employee", name, "employee")
-        return {"employee": name, "created": False}
+        return _repeat(name, fields)
     except Exception:
         frappe.db.rollback()    # any other failure, outside a web request too, leaves nothing behind
         raise
