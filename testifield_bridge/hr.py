@@ -314,10 +314,21 @@ JOINERS = {"\u200c", "\u200d", "\u200e", "\u200f"}
 
 def unsafe_char(c):
     """A character no name, trade or Testifield user may hold: a control or format character (C0,
-    C1, a bidi override or isolate, a zero-width space), a line or paragraph separator, or markup;
-    only the two joiners and the two directional marks pass (PR 289 reviews)."""
+    C1, a bidi override or isolate, a zero-width space), a line or paragraph separator, a lone
+    surrogate, a private-use or unassigned code point, or markup; only the two joiners and the two
+    directional marks pass (PR 289 reviews, testifield#291)."""
     import unicodedata
-    return c in "<>" or (unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") and c not in JOINERS)
+    return c in "<>" or (unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn") and c not in JOINERS)
+
+
+# letters that draw nothing: the Hangul fillers and the blank Braille pattern (testifield#291)
+FILLERS = {"\u115f", "\u1160", "\u3164", "\uffa0", "\u2800"}
+
+
+def visible(c):
+    """A character that draws something: not a space, a joiner or mark, or a filler."""
+    import unicodedata
+    return not c.isspace() and c not in JOINERS and c not in FILLERS and unicodedata.category(c) not in ("Cf", "Zs", "Mn", "Me")
 
 
 def _ref(value, what):
@@ -405,25 +416,25 @@ def _create(doctype, doc):
         frappe.db.sql("select release_lock(%s)", lock)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_job_requisition(doc):
     """Job Requisition: System Manager only, as shipped."""
     return _create("Job Requisition", doc)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_employee_separation(doc):
     """Employee Separation: System Manager only, as shipped."""
     return _create("Employee Separation", doc)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_exit_interview(doc):
     """Exit Interview: System Manager only, as shipped."""
     return _create("Exit Interview", doc)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def submit_gratuity(name, tf_ref, tf_user, employee, amount, modified):
     """Gratuity: no role has submit in its rows as shipped. Submits the named draft only
     when it is still the one the approver saw: the same tf_ref, employee and amount, and

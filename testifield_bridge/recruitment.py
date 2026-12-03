@@ -66,7 +66,7 @@ def _tf_user(value):
     return value
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def dename_applicant(job_applicant, tf_ref, tf_user, retain_until):
     """Clear an applicant's personal fields after its retention date: testifield-hr only,
     for the Job Applicant carrying tf_ref, whose tf_retain_until is the retain_until

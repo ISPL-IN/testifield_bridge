@@ -144,18 +144,20 @@ class Employee(unittest.TestCase):
         self.assertEqual(first, {"employee": "HR-EMP-00001", "created": True})
         row = self.store.rows["HR-EMP-00001"]
         self.assertEqual((row["tf_ref"], row["tf_user"], row["first_name"], row["tf_trade"]), (REF, "person:7", "Ramesh Kumar", "Lineman"))
+        self.assertEqual(self.upsert(), {"employee": "HR-EMP-00001", "created": False}, "a true repeat says nothing more")
         again = self.upsert(fields={**NEW, "first_name": "Someone Else"})
-        self.assertEqual(again, {"employee": "HR-EMP-00001", "created": False})
+        self.assertEqual(again, {"employee": "HR-EMP-00001", "created": False, "differs": ["first_name"]})
         self.assertEqual(len(self.store.rows), 1)
         self.assertEqual(self.store.rows["HR-EMP-00001"]["first_name"], "Ramesh Kumar", "a repeat writes nothing")
-        self.assertEqual(self.store.locks.count("get_lock"), 2)
+        self.assertEqual(self.store.locks.count("get_lock"), 3)
         self.assertEqual(self.store.locks.count("get_lock"), self.store.locks.count("release_lock"))
 
     def test_a_row_made_by_an_overlapping_call_is_the_one_returned(self):
         # the unique tf_ref: a clash on insert finds the other call's row, as a retry would
         self.store.clash = True
         out = self.upsert()
-        self.assertEqual(out, {"employee": "HR-EMP-00001", "created": False})
+        self.assertEqual(out["employee"], "HR-EMP-00001")
+        self.assertFalse(out["created"])
         self.assertEqual(self.store.rollbacks, 1)
 
     def test_only_gender_and_date_of_birth_are_left_to_hr_and_it_never_sends_them(self):
@@ -405,3 +407,49 @@ class Employee(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(REAL, "runs without a site")
+class Hardening(unittest.TestCase):
+    """testifield#291: the notes from PR 289's reviews."""
+    setUp = Employee.setUp
+    upsert = Employee.upsert
+
+    def test_a_repeat_create_names_the_fields_that_differ_never_their_values(self):
+        self.upsert()
+        out = self.upsert(fields={**NEW, "company": "Other Co Pvt Ltd", "date_of_joining": "2026-12-15"})
+        self.assertEqual(out, {"employee": "HR-EMP-00001", "created": False, "differs": ["company", "date_of_joining"]})
+        self.assertNotIn("Other Co", repr(out))
+        self.assertEqual(self.store.rows["HR-EMP-00001"]["company"], NEW["company"], "nothing written")
+
+    def test_a_refused_key_list_is_a_count_not_the_names(self):
+        with self.assertRaises(_Throw) as e:
+            self.upsert(fields={**NEW, "bank_ac_no": "1", "pan_number": "x"})
+        self.assertIn("2 of the fields", str(e.exception))
+        self.assertNotIn("bank_ac_no", str(e.exception))
+        self.assertNotIn("pan_number", str(e.exception))
+
+    def test_surrogates_private_use_and_unassigned_code_points_are_refused(self):
+        for n, bad in enumerate(("Ram\ud800", "Ram\ue000", "Ram\U000f0000", "Ram\u0378")):
+            with self.assertRaises(_Throw, msg=repr(bad)):
+                self.upsert(fields={**NEW, "first_name": bad}, tf_ref=f"worker:c{n}")
+        self.assertEqual(self.store.rows, {})
+
+    def test_a_name_that_draws_nothing_is_blank(self):
+        for n, bad in enumerate(("\u3164", "\u3164\u3164", "\u115f\u1160", "\uffa0", "\u2800", "\u200d\u200c", "\u3164 \u200e")):
+            with self.assertRaises(_Throw, msg=repr(bad)) as e:
+                self.upsert(fields={**NEW, "first_name": bad}, tf_ref=f"worker:b{n}")
+            self.assertIn("blank", str(e.exception))
+        self.upsert(fields={**NEW, "first_name": "\u0930\u093e\u092e"}, tf_ref="worker:dev")   # a Devanagari name passes
+        self.assertEqual(len(self.store.rows), 1)
+
+    def test_every_hr_method_is_post_only(self):
+        # a name never rides in a URL a web server logs; the adapter posts already (review 7283829755)
+        import pathlib, re
+        here = pathlib.Path(__file__).parent
+        for mod in ("employee.py", "hr.py", "recruitment.py"):
+            src = (here / mod).read_text()
+            marks = re.findall(r"@frappe\.whitelist\(([^)]*)\)", src)
+            self.assertTrue(marks, mod)
+            for m in marks:
+                self.assertEqual(m.replace(" ", ""), 'methods=["POST"]', f"{mod}: @frappe.whitelist({m})")
