@@ -453,3 +453,44 @@ class Hardening(unittest.TestCase):
             self.assertTrue(marks, mod)
             for m in marks:
                 self.assertEqual(m.replace(" ", ""), 'methods=["POST"]', f"{mod}: @frappe.whitelist({m})")
+
+
+@unittest.skipIf(REAL, "runs without a site")
+class Ready(unittest.TestCase):
+    """testifield#362: employee_ready answers whether gender and date_of_birth are set, never a value."""
+    setUp = Employee.setUp
+    upsert = Employee.upsert
+
+    def test_it_answers_set_or_not_set_for_each_field_and_never_a_value(self):
+        self.upsert()
+        row = self.store.rows["HR-EMP-00001"]
+        self.assertEqual(self.e.employee_ready(REF), {"employee": "HR-EMP-00001", "gender": False, "date_of_birth": False})
+        row.update({"gender": "Female", "date_of_birth": "1990-04-01"})
+        out = self.e.employee_ready(REF)
+        self.assertEqual(out, {"employee": "HR-EMP-00001", "gender": True, "date_of_birth": True})
+        self.assertNotIn("Female", repr(out))
+        self.assertNotIn("1990", repr(out))
+        row.update({"gender": "   ", "date_of_birth": None})
+        self.assertEqual(self.e.employee_ready(REF), {"employee": "HR-EMP-00001", "gender": False, "date_of_birth": False})
+        self.assertEqual(len(self.store.set_values) + len(self.store.saved), 0, "it writes nothing")
+
+    def test_an_unknown_tf_ref_or_an_employee_testifield_hr_may_not_read_is_refused_with_ids_only(self):
+        with self.assertRaises(_Throw) as e:
+            self.e.employee_ready("worker:none")
+        self.assertIn("worker:none", str(e.exception))
+        self.upsert()
+        self.store.rows["HR-EMP-00001"].update({"gender": "Male", "date_of_birth": "1985-01-01"})
+        self.store.unreadable.add("HR-EMP-00001")
+        with self.assertRaises(_Throw) as e:
+            self.e.employee_ready(REF)
+        self.assertNotIn("Male", str(e.exception))
+        self.assertNotIn("Ramesh", str(e.exception))
+
+    def test_only_testifield_hr_may_ask_and_the_ref_must_be_text(self):
+        self.f.session.user = "someone@erp.internal"
+        with self.assertRaises(_Throw):
+            self.e.employee_ready(REF)
+        self.f.session.user = "testifield-hr@erp.internal"
+        for bad in ("", ["x"], {"tf_ref": REF}):
+            with self.assertRaises(_Throw):
+                self.e.employee_ready(bad)

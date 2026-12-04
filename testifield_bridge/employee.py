@@ -193,3 +193,19 @@ def _change(name, tf_user, fields, expected):
         raise
     frappe.db.commit()
     return {"employee": name, "created": False, "changed": changed}
+
+
+@frappe.whitelist(methods=["POST"])
+def employee_ready(tf_ref):
+    """Whether the Employee carrying tf_ref has gender and date_of_birth set, for HR's payroll step
+    (testifield#362, hr's #358): two booleans, never a value. Empty or spaces only is not set."""
+    hr._caller_is_hr_user()
+    hr._ref(tf_ref, "tf_ref")
+    name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name")
+    if not name:
+        frappe.throw(_("no Employee carries tf_ref {0}").format(tf_ref))
+    hr._readable("Employee", name, "employee")
+    row = frappe.db.get_value("Employee", name, ["gender", "date_of_birth"], as_dict=True)
+    return {"employee": name,
+            "gender": bool(str(getattr(row, "gender", None) or "").strip()),
+            "date_of_birth": bool(str(getattr(row, "date_of_birth", None) or "").strip())}
