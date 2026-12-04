@@ -201,11 +201,17 @@ def employee_ready(tf_ref):
     (testifield#362, hr's #358): two booleans, never a value. Empty or spaces only is not set."""
     hr._caller_is_hr_user()
     hr._ref(tf_ref, "tf_ref")
+    # one Employee per tf_ref, as upsert_employee requires: a duplicate never answers for the wrong person
+    field = frappe.get_meta("Employee").get_field("tf_ref")
+    if not field or not field.unique:
+        frappe.throw(_("Employee: tf_ref is not unique on this site (see the error log); a person must clean it first"))
     name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name")
     if not name:
         frappe.throw(_("no Employee carries tf_ref {0}").format(tf_ref))
     hr._readable("Employee", name, "employee")
     row = frappe.db.get_value("Employee", name, ["gender", "date_of_birth"], as_dict=True)
+    if not row:      # gone between the two reads: never read as "not set" (testifield PR 368 review)
+        frappe.throw(_("Employee {0} could not be read; ask again").format(name))
     return {"employee": name,
             "gender": bool(str(getattr(row, "gender", None) or "").strip()),
             "date_of_birth": bool(str(getattr(row, "date_of_birth", None) or "").strip())}

@@ -486,6 +486,20 @@ class Ready(unittest.TestCase):
         self.assertNotIn("Male", str(e.exception))
         self.assertNotIn("Ramesh", str(e.exception))
 
+    def test_a_non_unique_tf_ref_or_a_row_gone_between_reads_is_refused_never_read_as_not_set(self):
+        self.upsert()
+        self.store.tf_ref_unique = False
+        with self.assertRaises(_Throw):
+            self.e.employee_ready(REF)
+        self.store.tf_ref_unique = True
+        real = self.f.db.get_value
+        def vanishing(dt, filters, fields, as_dict=False, for_update=False):
+            return None if isinstance(fields, list) else real(dt, filters, fields, as_dict, for_update)
+        self.f.db.get_value = vanishing
+        with self.assertRaises(_Throw) as e:
+            self.e.employee_ready(REF)
+        self.assertIn("ask again", str(e.exception))
+
     def test_only_testifield_hr_may_ask_and_the_ref_must_be_text(self):
         self.f.session.user = "someone@erp.internal"
         with self.assertRaises(_Throw):
