@@ -9,7 +9,7 @@ TF_DOCTYPES = [
 ]
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])     # the adapter posts (testifield#369)
 def ping():
     """The test exchange's first step: is the bridge installed, which apps are here."""
     apps = frappe.get_installed_apps()
@@ -25,7 +25,7 @@ def ping():
     }
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])     # a tf_ref never rides in a logged URL (testifield#369)
 def find_by_tf_ref(doctype, tf_ref):
     """The idempotency lookup, as a method so it works even where the list
     endpoint's filters are not granted."""

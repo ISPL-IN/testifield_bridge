@@ -56,7 +56,10 @@ def _stub():
     def set_value(dt, name, values, update_modified=True):
         store.rows[name].update(values)
         store.set_values.append((name, dict(values)))
-    f.db = types.SimpleNamespace(get_value=get_value, sql=sql, commit=commit, rollback=rollback, set_value=set_value)
+    store.extra_carriers = 0      # Employees beyond the stand-in's rows carrying a tf_ref (the index missing)
+    def count(dt, filters):
+        return sum(1 for r in store.rows.values() if r.get("tf_ref") == filters["tf_ref"]) + store.extra_carriers
+    f.db = types.SimpleNamespace(get_value=get_value, sql=sql, commit=commit, rollback=rollback, set_value=set_value, count=count)
 
     class Doc:
         def __init__(self, dt, name=None):
@@ -447,7 +450,7 @@ class Hardening(unittest.TestCase):
         # a name never rides in a URL a web server logs; the adapter posts already (review 7283829755)
         import pathlib, re
         here = pathlib.Path(__file__).parent
-        for mod in ("employee.py", "hr.py", "recruitment.py"):
+        for mod in ("employee.py", "hr.py", "recruitment.py", "api.py"):
             src = (here / mod).read_text()
             marks = re.findall(r"@frappe\.whitelist\(([^)]*)\)", src)
             self.assertTrue(marks, mod)
@@ -508,3 +511,27 @@ class Ready(unittest.TestCase):
         for bad in ("", ["x"], {"tf_ref": REF}):
             with self.assertRaises(_Throw):
                 self.e.employee_ready(bad)
+
+
+@unittest.skipIf(REAL, "runs without a site")
+class NextRelease(unittest.TestCase):
+    """testifield#369: the notes of PR 357's and PR 368's reviews."""
+    setUp = Employee.setUp
+    upsert = Employee.upsert
+
+    def test_two_employees_carrying_one_tf_ref_refuse_though_the_flag_says_unique(self):
+        self.upsert()
+        self.store.rows["HR-EMP-00001"].update({"gender": "Male", "date_of_birth": "1980-01-01"})
+        self.store.extra_carriers = 1
+        for call in (lambda: self.e.employee_ready(REF), lambda: self.upsert(),
+                     lambda: self.upsert(fields={"tf_trade": "Foreman"}, expected={"tf_trade": "Lineman"})):
+            with self.assertRaises(_Throw) as e:
+                call()
+            self.assertIn("not unique", str(e.exception))
+        self.assertEqual(self.store.rows["HR-EMP-00001"]["tf_trade"], "Lineman", "nothing written")
+
+    def test_a_repeat_create_checks_read_access_itself(self):
+        self.upsert()
+        self.store.unreadable.add("HR-EMP-00001")
+        with self.assertRaises(_Throw):
+            self.e._repeat("HR-EMP-00001", dict(NEW))
