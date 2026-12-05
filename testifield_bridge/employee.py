@@ -64,12 +64,16 @@ def _one_by_tf_ref(tf_ref):
         frappe.log_error(title="Testifield: Employee tf_ref not unique",
                          message=(f"Employee: {carriers} rows carry tf_ref {tf_ref}" if flagged
                                   else "Employee: the tf_ref field is not marked unique on this site"))
+        # committed before the refusal rolls the request back, so the row the message points to is there; the
+        # check runs before anything is written, so nothing else is committed with it (PR 376 review)
+        frappe.db.commit()
         frappe.throw(_("Employee: tf_ref is not unique on this site (see the error log); a person must clean it first"))
 
 
 def _tf_lock(tf_ref):
     """The named lock every call for one Employee takes, so a read never sits between another call's
-    check and write (#375)."""
+    check and write (#375). Never nested: MySQL's get_lock is re-entrant per connection, and one
+    release would leave a nested hold taken (PR 376 review)."""
     lock = "tf:" + hashlib.sha1(f"Employee\0{tf_ref}".encode()).hexdigest()
     if not frappe.db.sql("select get_lock(%s, 10)", lock)[0][0]:
         frappe.throw(_("another call for {0} is running; retry").format(tf_ref))

@@ -558,8 +558,10 @@ class Followups(unittest.TestCase):
     def test_the_not_unique_refusal_logs_the_count_and_the_id_never_a_name(self):
         self.upsert()
         self.store.extra_carriers = 1
+        commits = self.store.commits
         with self.assertRaises(_Throw):
             self.e.employee_ready(REF)
+        self.assertEqual(self.store.commits, commits + 1, "the log row is committed before the refusal rolls back")
         self.assertEqual(len(self.store.logged), 1)
         title, message = self.store.logged[0]
         self.assertIn("2 rows carry tf_ref worker:41", message)
