@@ -52,6 +52,15 @@ def _values(fields):
     return out
 
 
+def _one_by_tf_ref(tf_ref):
+    """tf_ref unique on the site, by Frappe's flag and by the data: a site where two Employees carry
+    it (the flag set, the index missing) refuses, so nothing answers for or writes to the wrong person
+    (testifield#369, PR 368 review)."""
+    field = frappe.get_meta("Employee").get_field("tf_ref")
+    if not field or not field.unique or frappe.db.count("Employee", {"tf_ref": tf_ref}) > 1:
+        frappe.throw(_("Employee: tf_ref is not unique on this site (see the error log); a person must clean it first"))
+
+
 def _missing(doc):
     """What Frappe's own check finds missing on the document, conditional fields (mandatory_depends_on)
     included, apart from the two HR enters: ignore_mandatory skips them all, so this runs first."""
@@ -88,19 +97,16 @@ def upsert_employee(tf_ref, tf_user, fields, expected=None):
     if extra:
         frappe.throw(_("Employee does not accept {0} of the fields sent from Testifield").format(len(extra)))
     fields = _values(fields)
-    field = frappe.get_meta("Employee").get_field("tf_ref")
-    if not field or not field.unique:
-        frappe.throw(_("Employee: tf_ref is not unique on this site (see the error log); a person must clean it first"))
 
     lock = "tf:" + hashlib.sha1(f"Employee\0{tf_ref}".encode()).hexdigest()
     if not frappe.db.sql("select get_lock(%s, 10)", lock)[0][0]:
         frappe.throw(_("another call for {0} is running; retry").format(tf_ref))
     try:
+        _one_by_tf_ref(tf_ref)         # under the lock, so no overlapping call makes the second
         name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name", for_update=True)
         if expected is None:
             if not name:
                 return _make(tf_ref, tf_user, fields)
-            hr._readable("Employee", name, "employee")      # a found id is checked as a change checks it
             return _repeat(name, fields)
         if not name:
             frappe.throw(_("no Employee carries tf_ref {0}: nothing to change").format(tf_ref))
@@ -111,7 +117,9 @@ def upsert_employee(tf_ref, tf_user, fields, expected=None):
 
 def _repeat(name, fields):
     """A repeat create writes nothing; where what it sent differs from what the Employee holds, it says
-    which fields (names only, never a value), so Testifield can notice drift (testifield#291)."""
+    which fields (names only, never a value), so Testifield can notice drift (testifield#291). The read
+    check is here, so no caller can skip it (testifield#369)."""
+    hr._readable("Employee", name, "employee")
     row = frappe.db.get_value("Employee", name, list(fields), as_dict=True) or {}
     differs = sorted(f for f in fields if str(getattr(row, f, None) or "") != fields[f])
     out = {"employee": name, "created": False}
@@ -147,7 +155,6 @@ def _make(tf_ref, tf_user, fields):
         name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name")
         if not name:
             raise
-        hr._readable("Employee", name, "employee")
         return _repeat(name, fields)
     except Exception:
         frappe.db.rollback()    # any other failure, outside a web request too, leaves nothing behind
@@ -202,9 +209,7 @@ def employee_ready(tf_ref):
     hr._caller_is_hr_user()
     hr._ref(tf_ref, "tf_ref")
     # one Employee per tf_ref, as upsert_employee requires: a duplicate never answers for the wrong person
-    field = frappe.get_meta("Employee").get_field("tf_ref")
-    if not field or not field.unique:
-        frappe.throw(_("Employee: tf_ref is not unique on this site (see the error log); a person must clean it first"))
+    _one_by_tf_ref(tf_ref)
     name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name")
     if not name:
         frappe.throw(_("no Employee carries tf_ref {0}").format(tf_ref))
