@@ -140,7 +140,11 @@ def setup_letters(templates):
                 frappe.throw(_("letter {0}: merge field {1} comes from neither the document nor Testifield").format(letter, f))
         name = _name(t["label"], t["version"])
         if frappe.db.exists("Print Format", name):
-            continue                          # never edited: a new version is a new print format
+            # never edited: a new version is a new print format; one not made as this frame is named, as
+            # letter_pdf would refuse it and its name and version could never be fixed (PR 382 review)
+            if frappe.db.get_value("Print Format", name, "html") != _frame(letter, label):
+                frappe.throw(_("{0} exists and is not the frame: give the letter a new version").format(name))
+            continue
         frappe.get_doc({
             "doctype": "Print Format", "name": name, "__newname": name, "doc_type": spec["doctype"], "module": "HR",
             "custom_format": 1, "print_format_type": "Jinja", "standard": "No",
@@ -190,6 +194,8 @@ def letter_pdf(doctype, name, tf_ref, tf_user, print_format, fields):
     # an issued letter: a submittable document only once submitted, never a draft or a cancelled one
     if doc.docstatus == 2 or (frappe.get_meta(doctype).is_submittable and doc.docstatus != 1):
         frappe.throw(_("{0} {1} is not submitted: no letter is issued from it").format(doctype, name))
+    if doctype == "Job Offer" and doc.status == "Rejected":
+        frappe.throw(_("{0} {1} was rejected: no letter is issued from it").format(doctype, name))
     doc.tf_sent = dict(fields)                # escaped by the frame where printed
     rendered = frappe.render_template(frame, {"doc": doc})
     # each sent field must be in its own place in what was rendered, or the render did not see them

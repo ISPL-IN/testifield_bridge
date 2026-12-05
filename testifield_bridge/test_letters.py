@@ -124,9 +124,11 @@ class Letters(unittest.TestCase):
         self.assertEqual((pf["doc_type"], pf["custom_format"], pf["print_format_type"]), ("Employee Promotion", 1, "Jinja"))
 
     def test_an_existing_format_is_never_edited(self):
-        self.store.docs[("Print Format", "TF Offer 1")]["html"] = "kept"
         out = self.l.setup_letters(PACK)
         self.assertEqual(out["made"], [])
+        self.store.docs[("Print Format", "TF Offer 1")]["html"] = "kept"
+        with self.assertRaisesRegex(_Throw, "TF Offer 1 exists and is not the frame"):
+            self.l.setup_letters(PACK)
         self.assertEqual(self.store.docs[("Print Format", "TF Offer 1")]["html"], "kept")
 
     def test_a_new_version_is_a_new_format(self):
@@ -275,6 +277,11 @@ class Letters(unittest.TestCase):
             f'<span data-tf-sent="{k}">{{{{ doc.tf_sent.{k} }}}}</span>' for k in SENT if k != "grade")
         self.store.docs[("Print Format", "TF Offer 1")]["html"] = self.l._frame("offer", "Offer")
         with self.assertRaisesRegex(_Throw, "rendered without the fields"):
+            self.pdf()
+
+    def test_a_rejected_job_offer_issues_no_letter(self):
+        self.store.docs[("Job Offer", OFFER)]["status"] = "Rejected"
+        with self.assertRaisesRegex(_Throw, "was rejected"):
             self.pdf()
 
 
