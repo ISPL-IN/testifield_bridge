@@ -569,6 +569,10 @@ class HrBridge(unittest.TestCase):
         self.frappe.session.user = "testifield@erp.internal"
         self.assertIsNone(api.find_by_tf_ref("Purchase Receipt", "store_verification:1:verified"))
         self.assertEqual(used, ["get_list"], "a finance record through the caller's own permissions")
+        # a caller who may not read the doctype is refused, never answered none (PR 376 review)
+        self.frappe.has_permission = lambda dt, ptype="read", doc=None, user=None: False
+        with self.assertRaises(self.frappe.PermissionError):
+            api.find_by_tf_ref("Purchase Receipt", "store_verification:1:verified")
 
 
 if __name__ == "__main__":

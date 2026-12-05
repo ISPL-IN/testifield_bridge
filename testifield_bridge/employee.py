@@ -55,7 +55,8 @@ def _values(fields):
 def _one_by_tf_ref(tf_ref):
     """tf_ref unique on the site, by Frappe's flag and by the data: a site where two Employees carry
     it (the flag set, the index missing) refuses, so nothing answers for or writes to the wrong person
-    (testifield#369, PR 368 review)."""
+    (testifield#369, PR 368 review). Call it before any write: on a refusal it commits its log row, and
+    with it anything the request had pending (PR 376 review)."""
     field = frappe.get_meta("Employee").get_field("tf_ref")
     flagged = bool(field and field.unique)
     carriers = frappe.db.count("Employee", {"tf_ref": tf_ref}) if flagged else 0
