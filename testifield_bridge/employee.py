@@ -61,14 +61,28 @@ def _one_by_tf_ref(tf_ref):
     flagged = bool(field and field.unique)
     carriers = frappe.db.count("Employee", {"tf_ref": tf_ref}) if flagged else 0
     if not flagged or carriers > 1:
-        # the pointer the refusal names: the doctype, the id and the count, never a name or a value (#375)
-        frappe.log_error(title="Testifield: Employee tf_ref not unique",
-                         message=(f"Employee: {carriers} rows carry tf_ref {tf_ref}" if flagged
-                                  else "Employee: the tf_ref field is not marked unique on this site"))
-        # committed before the refusal rolls the request back, so the row the message points to is there; the
-        # check runs before anything is written, so nothing else is committed with it (PR 376 review)
-        frappe.db.commit()
+        # the pointer the refusal names: the doctype, the id and the count, never a name or a value (#375);
+        # one row an hour for one message, so a retrying caller cannot flood the log (PR 376 review)
+        title = "Testifield: Employee tf_ref not unique"
+        message = (f"Employee: {carriers} rows carry tf_ref {tf_ref}" if flagged
+                   else "Employee: the tf_ref field is not marked unique on this site")
+        from frappe.utils import add_to_date, now_datetime
+        if not frappe.db.exists("Error Log", {"method": title, "error": message,
+                                              "creation": [">", add_to_date(now_datetime(), hours=-1)]}):
+            frappe.log_error(title=title, message=message)
+            # committed before the refusal rolls the request back, so the row the message points to is
+            # there; the check runs before anything is written, so nothing else is committed with it
+            frappe.db.commit()
         frappe.throw(_("Employee: tf_ref is not unique on this site (see the error log); a person must clean it first"))
+
+
+def _tf_ref(tf_ref):
+    """The Employee's tf_ref: text, at most 140 characters, without a control character or < >, since it
+    goes into a lock name and, on a refusal, a log row (PR 376 review)."""
+    hr._ref(tf_ref, "tf_ref")
+    if len(tf_ref) > 140 or any(hr.unsafe_char(c) or c.isspace() for c in tf_ref):
+        frappe.throw(_("tf_ref must be at most 140 characters, without spaces, control characters or < >"))
+    return tf_ref
 
 
 def _tf_lock(tf_ref):
@@ -108,7 +122,7 @@ def upsert_employee(tf_ref, tf_user, fields, expected=None):
     returns the Employee and writes nothing); with expected it is a change of the three fields
     Testifield is master of, refused over a Desk edit."""
     hr._caller_is_hr_user()
-    hr._ref(tf_ref, "tf_ref")
+    _tf_ref(tf_ref)
     _tf_user(tf_user)
     fields = _plain(fields, "fields")
     if expected is not None:
@@ -225,7 +239,7 @@ def employee_ready(tf_ref):
     """Whether the Employee carrying tf_ref has gender and date_of_birth set, for HR's payroll step
     (testifield#362, hr's #358): two booleans, never a value. Empty or spaces only is not set."""
     hr._caller_is_hr_user()
-    hr._ref(tf_ref, "tf_ref")
+    _tf_ref(tf_ref)
     # under the same lock as upsert_employee (#375): no create or change sits between the check and the read
     lock = _tf_lock(tf_ref)
     try:

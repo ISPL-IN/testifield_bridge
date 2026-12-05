@@ -62,6 +62,7 @@ def _stub():
     f.db = types.SimpleNamespace(get_value=get_value, sql=sql, commit=commit, rollback=rollback, set_value=set_value, count=count)
     store.logged = []
     f.log_error = lambda title=None, message=None: store.logged.append((title, message))
+    f.db.exists = lambda dt, filters: dt == "Error Log" and any(t == filters["method"] and m == filters["error"] for t, m in store.logged)
 
     class Doc:
         def __init__(self, dt, name=None):
@@ -112,6 +113,8 @@ def _stub():
                                                                and not (ptype == "create" and store.no_create))
     utils = types.ModuleType("frappe.utils")
     utils.today = lambda: "2026-12-01"
+    utils.now_datetime = lambda: __import__("datetime").datetime(2026, 12, 1, 10, 0)
+    utils.add_to_date = lambda d, hours=0: d + __import__("datetime").timedelta(hours=hours)
     utils.getdate = lambda v: v if not isinstance(v, str) else __import__("datetime").date.fromisoformat(v)
     sys.modules.update({"frappe": f, "frappe.utils": utils})
     return f, store
@@ -566,3 +569,18 @@ class Followups(unittest.TestCase):
         title, message = self.store.logged[0]
         self.assertIn("2 rows carry tf_ref worker:41", message)
         self.assertNotIn("Ramesh", repr(self.store.logged))
+
+
+    def test_a_repeated_refusal_logs_once_and_a_tf_ref_is_bounded_text(self):
+        self.upsert()
+        self.store.extra_carriers = 1
+        for _ in range(3):
+            with self.assertRaises(_Throw):
+                self.e.employee_ready(REF)
+        self.assertEqual(len(self.store.logged), 1, "one row for one message, not one per call")
+        self.store.extra_carriers = 0
+        for bad in ("w" * 141, "worker:41\nforged line", "worker 41", "worker:<b>"):
+            with self.assertRaises(_Throw):
+                self.e.employee_ready(bad)
+            with self.assertRaises(_Throw):
+                self.upsert(tf_ref=bad)
