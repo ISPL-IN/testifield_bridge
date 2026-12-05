@@ -564,6 +564,11 @@ class HrBridge(unittest.TestCase):
         self.assertEqual(used, ["get_list"], "an HR record through the HR user's own permissions")
         with self.assertRaisesRegex(_Throw, "as text"):
             api.find_by_tf_ref("Employee Separation", ["like", "sep:%"])
+        # a finance doctype too, through the caller's own permissions (#375)
+        used.clear()
+        self.frappe.session.user = "testifield@erp.internal"
+        self.assertIsNone(api.find_by_tf_ref("Purchase Receipt", "store_verification:1:verified"))
+        self.assertEqual(used, ["get_list"], "a finance record through the caller's own permissions")
 
 
 if __name__ == "__main__":
