@@ -55,10 +55,44 @@ def _values(fields):
 def _one_by_tf_ref(tf_ref):
     """tf_ref unique on the site, by Frappe's flag and by the data: a site where two Employees carry
     it (the flag set, the index missing) refuses, so nothing answers for or writes to the wrong person
-    (testifield#369, PR 368 review)."""
+    (testifield#369, PR 368 review). Call it before any write: on a refusal it commits its log row, and
+    with it anything the request had pending (PR 376 review)."""
     field = frappe.get_meta("Employee").get_field("tf_ref")
-    if not field or not field.unique or frappe.db.count("Employee", {"tf_ref": tf_ref}) > 1:
+    flagged = bool(field and field.unique)
+    carriers = frappe.db.count("Employee", {"tf_ref": tf_ref}) if flagged else 0
+    if not flagged or carriers > 1:
+        # the pointer the refusal names: the doctype, the id and the count, never a name or a value (#375);
+        # one row an hour for one message, so a retrying caller cannot flood the log (PR 376 review)
+        title = "Testifield: Employee tf_ref not unique"
+        message = (f"Employee: {carriers} rows carry tf_ref {tf_ref}" if flagged
+                   else "Employee: the tf_ref field is not marked unique on this site")
+        from frappe.utils import add_to_date, now_datetime
+        if not frappe.db.exists("Error Log", {"method": title, "error": message,
+                                              "creation": [">", add_to_date(now_datetime(), hours=-1)]}):
+            frappe.log_error(title=title, message=message)
+            # committed before the refusal rolls the request back, so the row the message points to is
+            # there; the check runs before anything is written, so nothing else is committed with it
+            frappe.db.commit()
         frappe.throw(_("Employee: tf_ref is not unique on this site (see the error log); a person must clean it first"))
+
+
+def _tf_ref(tf_ref):
+    """The Employee's tf_ref: text, at most 140 characters, without a control character or < >, since it
+    goes into a lock name and, on a refusal, a log row (PR 376 review)."""
+    hr._ref(tf_ref, "tf_ref")
+    if len(tf_ref) > 140 or any(hr.unsafe_char(c) or c.isspace() for c in tf_ref):
+        frappe.throw(_("tf_ref must be at most 140 characters, without spaces, control characters or < >"))
+    return tf_ref
+
+
+def _tf_lock(tf_ref):
+    """The named lock every call for one Employee takes, so a read never sits between another call's
+    check and write (#375). Never nested: MySQL's get_lock is re-entrant per connection, and one
+    release would leave a nested hold taken (PR 376 review)."""
+    lock = "tf:" + hashlib.sha1(f"Employee\0{tf_ref}".encode()).hexdigest()
+    if not frappe.db.sql("select get_lock(%s, 10)", lock)[0][0]:
+        frappe.throw(_("another call for {0} is running; retry").format(tf_ref))
+    return lock
 
 
 def _missing(doc):
@@ -88,7 +122,7 @@ def upsert_employee(tf_ref, tf_user, fields, expected=None):
     returns the Employee and writes nothing); with expected it is a change of the three fields
     Testifield is master of, refused over a Desk edit."""
     hr._caller_is_hr_user()
-    hr._ref(tf_ref, "tf_ref")
+    _tf_ref(tf_ref)
     _tf_user(tf_user)
     fields = _plain(fields, "fields")
     if expected is not None:
@@ -98,9 +132,7 @@ def upsert_employee(tf_ref, tf_user, fields, expected=None):
         frappe.throw(_("Employee does not accept {0} of the fields sent from Testifield").format(len(extra)))
     fields = _values(fields)
 
-    lock = "tf:" + hashlib.sha1(f"Employee\0{tf_ref}".encode()).hexdigest()
-    if not frappe.db.sql("select get_lock(%s, 10)", lock)[0][0]:
-        frappe.throw(_("another call for {0} is running; retry").format(tf_ref))
+    lock = _tf_lock(tf_ref)
     try:
         _one_by_tf_ref(tf_ref)         # under the lock, so no overlapping call makes the second
         name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name", for_update=True)
@@ -207,16 +239,21 @@ def employee_ready(tf_ref):
     """Whether the Employee carrying tf_ref has gender and date_of_birth set, for HR's payroll step
     (testifield#362, hr's #358): two booleans, never a value. Empty or spaces only is not set."""
     hr._caller_is_hr_user()
-    hr._ref(tf_ref, "tf_ref")
-    # one Employee per tf_ref, as upsert_employee requires: a duplicate never answers for the wrong person
-    _one_by_tf_ref(tf_ref)
-    name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name")
-    if not name:
-        frappe.throw(_("no Employee carries tf_ref {0}").format(tf_ref))
-    hr._readable("Employee", name, "employee")
-    row = frappe.db.get_value("Employee", name, ["gender", "date_of_birth"], as_dict=True)
-    if not row:      # gone between the two reads: never read as "not set" (testifield PR 368 review)
-        frappe.throw(_("Employee {0} could not be read; ask again").format(name))
+    _tf_ref(tf_ref)
+    # under the same lock as upsert_employee (#375): no create or change sits between the check and the read
+    lock = _tf_lock(tf_ref)
+    try:
+        # one Employee per tf_ref, as upsert_employee requires: a duplicate never answers for the wrong person
+        _one_by_tf_ref(tf_ref)
+        name = frappe.db.get_value("Employee", {"tf_ref": tf_ref}, "name")
+        if not name:
+            frappe.throw(_("no Employee carries tf_ref {0}").format(tf_ref))
+        hr._readable("Employee", name, "employee")
+        row = frappe.db.get_value("Employee", name, ["gender", "date_of_birth"], as_dict=True)
+        if not row:      # gone between the two reads: never read as "not set" (testifield PR 368 review)
+            frappe.throw(_("Employee {0} could not be read; ask again").format(name))
+    finally:
+        frappe.db.sql("select release_lock(%s)", lock)
     return {"employee": name,
             "gender": bool(str(getattr(row, "gender", None) or "").strip()),
             "date_of_birth": bool(str(getattr(row, "date_of_birth", None) or "").strip())}
