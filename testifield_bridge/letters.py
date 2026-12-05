@@ -3,13 +3,15 @@
 The offer, appointment, increment and full and final letters are print formats in Frappe HR, one per
 letter per template version, named "TF <label> <version>", made by setup_letters and never edited.
 Each merge field comes from the document or is sent by Testifield as plain text; every pay figure is
-read from the document only, so pay never crosses to Testifield. letter_pdf renders one and returns the
+read from the document only, so Testifield never sends or holds a pay figure; the PDF it fetches carries
+the pay and is handed to the person, never kept. letter_pdf renders one and returns the
 PDF with the SHA-256 of the rendered HTML; it writes nothing.
 """
 import base64
 import hashlib
 import html
 import json
+import re
 
 import frappe
 from frappe import _
@@ -69,11 +71,24 @@ PAY_ROWS = {
 }
 
 
-def _frame(letter, label, merge_fields):
+# a label is plain words and a version a whole number: both go into the stored Jinja and the name
+LABEL = re.compile(r"[A-Za-z][A-Za-z &-]{0,59}\Z")
+NAME = re.compile(r"TF ([A-Za-z][A-Za-z &-]{0,59}) ([1-9][0-9]{0,5})\Z")
+# the frame's own text: a change to it is a change to every issued letter's text, so it never changes
+# under a released bridge; letter_pdf refuses a TF format whose html is not this frame
+
+
+def _fields(letter):
+    return list(LETTERS[letter]["doc"]) + LETTERS[letter]["sent"]
+
+
+def _frame(letter, label):
     """The fixed frame: heading, one paragraph, the fields, the pay rows from the document, the
     signatory. A document field reads the document; a sent one reads doc.tf_sent, set by letter_pdf.
-    Every value is escaped where it is printed."""
+    Every value is escaped where it is printed. It depends on the letter and the label only, so
+    letter_pdf can make it again and refuse a format edited in Desk."""
     spec = LETTERS[letter]
+    merge_fields = _fields(letter)
     def value(f):
         if f in spec["doc"]:
             return '{{ doc.get_formatted("%s") | e }}' % spec["doc"][f]
@@ -107,8 +122,17 @@ def setup_letters(templates):
         bad = [k for k in spec["sent"] if any(w in k.lower() for w in PAY_WORDS)]
         if bad:
             frappe.throw(_("letter {0}: a sent field names pay: {1}").format(letter, bad))
+        label, version = t.get("label"), t.get("version")
+        if not isinstance(label, str) or not LABEL.match(label):
+            frappe.throw(_("letter {0}: the label must be plain words, at most 60 characters").format(letter))
+        if type(version) is not int or not 1 <= version <= 999999:
+            frappe.throw(_("letter {0}: the version must be a whole number").format(letter))
+        named = t.get("merge_fields") or []
+        missing = [f for f in _fields(letter) if f not in named]
+        if missing:
+            frappe.throw(_("letter {0}: the template does not name {1}, which the frame prints").format(letter, missing))
         meta = frappe.get_meta(spec["doctype"])
-        for f in t.get("merge_fields") or []:
+        for f in named:
             if f in spec["doc"]:
                 if not meta.has_field(spec["doc"][f]):
                     frappe.throw(_("letter {0}: {1} has no field {2} on this site").format(letter, spec["doctype"], spec["doc"][f]))
@@ -120,7 +144,7 @@ def setup_letters(templates):
         frappe.get_doc({
             "doctype": "Print Format", "name": name, "__newname": name, "doc_type": spec["doctype"], "module": "HR",
             "custom_format": 1, "print_format_type": "Jinja", "standard": "No",
-            "html": _frame(letter, t["label"], t["merge_fields"]),
+            "html": _frame(letter, t["label"]),
         }).insert(ignore_permissions=True)
         made.append(name)
     frappe.db.commit()
@@ -138,9 +162,14 @@ def letter_pdf(doctype, name, tf_ref, tf_user, print_format, fields):
     letter = BY_DOCTYPE.get(doctype)
     if not letter:
         frappe.throw(_("{0} is not a letter Testifield fetches").format(doctype))
-    pf = frappe.db.get_value("Print Format", print_format, ["doc_type", "custom_format"], as_dict=True)
-    if not print_format.startswith("TF ") or not pf or pf.doc_type != doctype or not pf.custom_format:
+    m = NAME.match(print_format)
+    pf = m and frappe.db.get_value("Print Format", print_format,
+                                   ["doc_type", "custom_format", "print_format_type", "html"], as_dict=True)
+    if not pf or pf.doc_type != doctype or not pf.custom_format or pf.print_format_type != "Jinja":
         frappe.throw(_("{0} is not a TF print format for {1}").format(print_format, doctype))
+    # made by setup_letters and never edited: its html must be the frame, or it is refused
+    if pf.html != _frame(letter, m.group(1)):
+        frappe.throw(_("{0} was changed after it was made: a TF print format is never edited").format(print_format))
     if isinstance(fields, str):
         try:
             fields = json.loads(fields)
@@ -156,8 +185,15 @@ def letter_pdf(doctype, name, tf_ref, tf_user, print_format, fields):
     if frappe.db.get_value(doctype, name, "tf_ref") != tf_ref:
         frappe.throw(_("{0} {1} does not carry tf_ref {2}").format(doctype, name, tf_ref))
     doc = frappe.get_doc(doctype, name)
+    # an issued letter: a submittable document only once submitted, never a draft or a cancelled one
+    if doc.docstatus == 2 or (frappe.get_meta(doctype).is_submittable and doc.docstatus != 1):
+        frappe.throw(_("{0} {1} is not submitted: no letter is issued from it").format(doctype, name))
     doc.tf_sent = dict(fields)                # escaped by the frame where printed
     rendered = frappe.get_print(doctype, name, print_format, doc=doc, no_letterhead=1)
+    # the sent fields must be in what was rendered, or the print path did not see them
+    from markupsafe import escape                 # as the frame's | e escapes them
+    if any(str(escape(v)) not in rendered for v in fields.values()):
+        frappe.throw(_("the letter rendered without the fields Testifield sent: not issued"))
     from frappe.utils.pdf import get_pdf
     return {"pdf": base64.b64encode(get_pdf(rendered)).decode(),
             "sha256": hashlib.sha256(rendered.encode()).hexdigest(), "print_format": print_format}

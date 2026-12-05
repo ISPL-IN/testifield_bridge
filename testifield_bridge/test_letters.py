@@ -31,9 +31,11 @@ def _stub():
         if isinstance(fields, str):
             return d.get(fields)
         return types.SimpleNamespace(**{k: d.get(k) for k in fields})
+    store.not_submittable = {"Appointment Letter"}
     f.db = types.SimpleNamespace(get_value=get_value, exists=lambda dt, n: (dt, n) in store.docs,
                                  commit=lambda: setattr(store, "commits", store.commits + 1))
-    f.get_meta = lambda dt: types.SimpleNamespace(has_field=lambda fn: (dt, fn) not in store.no_field)
+    f.get_meta = lambda dt: types.SimpleNamespace(has_field=lambda fn: (dt, fn) not in store.no_field,
+                                                  is_submittable=dt not in store.not_submittable)
     f.has_permission = lambda dt, ptype, doc=None, user=None: doc not in store.unreadable
 
     class Doc(dict):
@@ -104,7 +106,7 @@ class Letters(unittest.TestCase):
         self.l = importlib.import_module("testifield_bridge.letters")
         self.l.setup_letters(json.dumps(PACK))
         self.store.docs[("Job Offer", OFFER)] = {
-            "doctype": "Job Offer", "name": OFFER, "tf_ref": "hire:1:offer:1", "applicant_name": "Ravi <b>K</b>",
+            "doctype": "Job Offer", "name": OFFER, "docstatus": 1, "tf_ref": "hire:1:offer:1", "applicant_name": "Ravi <b>K</b>",
             "designation": "Lineman", "offer_date": "2026-12-05", "company": "ISPL",
             "offer_terms": [{"offer_term": "CTC", "value": "4,20,000"}]}
 
@@ -218,6 +220,50 @@ class Letters(unittest.TestCase):
     def test_refuses_a_bad_tf_user(self):
         with self.assertRaisesRegex(_Throw, "tf_user"):
             self.pdf(tf_user="a<b")
+
+    # security review of testifield PR 382
+    def test_a_tf_format_edited_in_desk_or_made_by_hand_is_refused(self):
+        self.store.docs[("Print Format", "TF Offer 1")]["html"] += "{{ frappe.get_all('Salary Slip') }}"
+        with self.assertRaisesRegex(_Throw, "changed after it was made"):
+            self.pdf()
+        self.store.docs[("Print Format", "TF Offer 9")] = {"doc_type": "Job Offer", "custom_format": 1,
+                                                            "print_format_type": "Jinja", "html": "{{ doc.name }}"}
+        with self.assertRaisesRegex(_Throw, "changed after it was made"):
+            self.pdf(print_format="TF Offer 9")
+
+    def test_a_tf_name_out_of_form_or_not_jinja_is_refused(self):
+        self.store.docs[("Print Format", "TF Offer 1")]["print_format_type"] = "JS"
+        with self.assertRaisesRegex(_Throw, "not a TF print format"):
+            self.pdf()
+        with self.assertRaisesRegex(_Throw, "not a TF print format"):
+            self.pdf(print_format="TF Offer")
+
+    def test_a_draft_or_cancelled_document_issues_no_letter(self):
+        for st in (0, 2):
+            self.store.docs[("Job Offer", OFFER)]["docstatus"] = st
+            with self.assertRaisesRegex(_Throw, "not submitted"):
+                self.pdf()
+
+    def test_a_render_without_the_sent_fields_is_refused(self):
+        self.store.docs[("Print Format", "TF Offer 1")]["html"] = "{{ doc.applicant_name }}"
+        self.l._frame = lambda letter, label: "{{ doc.applicant_name }}"   # a print path that drops tf_sent
+        with self.assertRaisesRegex(_Throw, "rendered without the fields"):
+            self.pdf()
+
+    def test_quotes_in_a_sent_value_match_the_frames_escaping(self):
+        self.assertTrue(self.pdf(fields=dict(SENT, signatory_name="A. D'Souza"))["sha256"])
+
+    def test_a_label_or_version_out_of_form_fails_at_load(self):
+        for bad in ("{{ x }}", "Offer {% raw %}", "", 5):
+            with self.assertRaisesRegex(_Throw, "label must be plain words"):
+                self.l.setup_letters([dict(PACK[0], label=bad, version=6)])
+        for bad in ("2", 1.5, True, 0):
+            with self.assertRaisesRegex(_Throw, "version must be a whole number"):
+                self.l.setup_letters([dict(PACK[0], version=bad)])
+
+    def test_a_template_leaving_out_a_field_the_frame_prints_fails_at_load(self):
+        with self.assertRaisesRegex(_Throw, "does not name"):
+            self.l.setup_letters([dict(PACK[0], version=7, merge_fields=PACK[0]["merge_fields"][1:])])
 
 
 if __name__ == "__main__":
