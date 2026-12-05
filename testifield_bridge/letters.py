@@ -92,7 +92,7 @@ def _frame(letter, label):
     def value(f):
         if f in spec["doc"]:
             return '{{ doc.get_formatted("%s") | e }}' % spec["doc"][f]
-        return '{{ (doc.get("tf_sent") or {}).get("%s", "") | e }}' % f
+        return '<span data-tf-sent="%s">{{ (doc.get("tf_sent") or {}).get("%s", "") | e }}</span>' % (f, f)
     rows = "".join(f"<tr><th>{html.escape(f.replace('_', ' ').capitalize())}</th><td>{value(f)}</td></tr>"
                    for f in merge_fields if f not in ("signatory_name", "signatory_role"))
     sign = (value("signatory_name") + "<br>" + value("signatory_role")
@@ -167,8 +167,10 @@ def letter_pdf(doctype, name, tf_ref, tf_user, print_format, fields):
                                    ["doc_type", "custom_format", "print_format_type", "html"], as_dict=True)
     if not pf or pf.doc_type != doctype or not pf.custom_format or pf.print_format_type != "Jinja":
         frappe.throw(_("{0} is not a TF print format for {1}").format(print_format, doctype))
-    # made by setup_letters and never edited: its html must be the frame, or it is refused
-    if pf.html != _frame(letter, m.group(1)):
+    # made by setup_letters and never edited: its html must be the frame, or it is refused; and the frame
+    # just checked is what renders, never a second read of the row (PR 382 review)
+    frame = _frame(letter, m.group(1))
+    if pf.html != frame:
         frappe.throw(_("{0} was changed after it was made: a TF print format is never edited").format(print_format))
     if isinstance(fields, str):
         try:
@@ -179,8 +181,8 @@ def letter_pdf(doctype, name, tf_ref, tf_user, print_format, fields):
     if not isinstance(fields, dict) or set(fields) != set(sent):
         frappe.throw(_("fields must be exactly the {0} keys this letter takes").format(len(sent)))
     for k, v in fields.items():
-        if not isinstance(v, str) or len(v) > 140 or any(hr.unsafe_char(c) for c in v):
-            frappe.throw(_("fields: {0} must be text of at most 140 characters, without control characters or < >").format(k))
+        if not isinstance(v, str) or not v.strip() or len(v) > 140 or any(hr.unsafe_char(c) for c in v):
+            frappe.throw(_("fields: {0} must be text of 1 to 140 characters, without control characters or < >").format(k))
     hr._readable(doctype, name, "name")
     if frappe.db.get_value(doctype, name, "tf_ref") != tf_ref:
         frappe.throw(_("{0} {1} does not carry tf_ref {2}").format(doctype, name, tf_ref))
@@ -189,10 +191,10 @@ def letter_pdf(doctype, name, tf_ref, tf_user, print_format, fields):
     if doc.docstatus == 2 or (frappe.get_meta(doctype).is_submittable and doc.docstatus != 1):
         frappe.throw(_("{0} {1} is not submitted: no letter is issued from it").format(doctype, name))
     doc.tf_sent = dict(fields)                # escaped by the frame where printed
-    rendered = frappe.get_print(doctype, name, print_format, doc=doc, no_letterhead=1)
-    # the sent fields must be in what was rendered, or the print path did not see them
+    rendered = frappe.render_template(frame, {"doc": doc})
+    # each sent field must be in its own place in what was rendered, or the render did not see them
     from markupsafe import escape                 # as the frame's | e escapes them
-    if any(str(escape(v)) not in rendered for v in fields.values()):
+    if any(f'<span data-tf-sent="{k}">{escape(v)}</span>' not in rendered for k, v in fields.items()):
         frappe.throw(_("the letter rendered without the fields Testifield sent: not issued"))
     from frappe.utils.pdf import get_pdf
     return {"pdf": base64.b64encode(get_pdf(rendered)).decode(),

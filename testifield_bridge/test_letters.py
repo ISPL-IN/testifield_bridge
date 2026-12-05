@@ -55,10 +55,10 @@ def _stub():
     f.get_doc = get_doc
 
     env = SandboxedEnvironment()
-    def get_print(doctype, name, print_format, doc=None, no_letterhead=0):
-        store.printed = (doctype, name, print_format)
-        return env.from_string(store.docs[("Print Format", print_format)]["html"]).render(doc=doc)
-    f.get_print = get_print
+    def render_template(template, context):
+        store.rendered_from = template
+        return env.from_string(template).render(**context)
+    f.render_template = render_template
     utils = types.ModuleType("frappe.utils")
     pdf = types.ModuleType("frappe.utils.pdf")
     pdf.get_pdf = lambda h: b"%PDF " + h.encode()
@@ -210,7 +210,7 @@ class Letters(unittest.TestCase):
                 self.pdf(fields=fields)
 
     def test_sent_values_are_short_plain_text(self):
-        for bad in ("x" * 141, "a<b", "a\nb", 5, None):
+        for bad in ("x" * 141, "a<b", "a\nb", 5, None, "", "  "):
             with self.assertRaisesRegex(_Throw, "grade"):
                 self.pdf(fields=dict(SENT, grade=bad))
 
@@ -264,6 +264,18 @@ class Letters(unittest.TestCase):
     def test_a_template_leaving_out_a_field_the_frame_prints_fails_at_load(self):
         with self.assertRaisesRegex(_Throw, "does not name"):
             self.l.setup_letters([dict(PACK[0], version=7, merge_fields=PACK[0]["merge_fields"][1:])])
+
+    def test_renders_the_frame_it_checked_never_a_second_read_of_the_format(self):
+        self.pdf()
+        self.assertEqual(self.store.rendered_from, self.l._frame("offer", "Offer"))
+
+    def test_each_sent_value_is_checked_in_its_own_place(self):
+        # every other field in its place, and G3 printed, but not in grade's own place
+        self.l._frame = lambda letter, label: "<p>G3</p>" + "".join(
+            f'<span data-tf-sent="{k}">{{{{ doc.tf_sent.{k} }}}}</span>' for k in SENT if k != "grade")
+        self.store.docs[("Print Format", "TF Offer 1")]["html"] = self.l._frame("offer", "Offer")
+        with self.assertRaisesRegex(_Throw, "rendered without the fields"):
+            self.pdf()
 
 
 if __name__ == "__main__":
