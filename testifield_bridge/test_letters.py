@@ -71,19 +71,19 @@ try:
 except ImportError:
     REAL = False
 
-# the pack's four letters (packs/hr/base.yaml section 9), as hr-setup.sh passes them
+# the pack's four letters, as hr-setup.sh passes them (testifield's ops/erpnext/letters.json)
 PACK = [
-    {"id": "offer", "label": "Offer letter", "version": 1, "merge_fields": [
+    {"id": "offer", "label": "Offer", "version": 1, "merge_fields": [
         "full_name", "designation", "grade", "location_or_site", "offer_valid_until", "letter_date",
         "company_name", "signatory_name", "signatory_role"]},
-    {"id": "appointment", "label": "Appointment letter", "version": 1, "merge_fields": [
+    {"id": "appointment", "label": "Appointment", "version": 1, "merge_fields": [
         "full_name", "employee_code", "designation", "department", "grade", "location_or_site", "reports_to_name",
         "date_of_joining", "employment_type", "probation_months", "notice_days", "weekly_off", "letter_date",
         "company_name", "company_address", "letterhead", "signatory_name", "signatory_role"]},
-    {"id": "increment", "label": "Increment letter", "version": 1, "merge_fields": [
+    {"id": "increment", "label": "Increment", "version": 1, "merge_fields": [
         "full_name", "employee_code", "designation", "effective_date", "review_period", "letter_date",
         "company_name", "signatory_name", "signatory_role"]},
-    {"id": "full_and_final", "label": "Full and final settlement letter", "version": 1, "merge_fields": [
+    {"id": "full_and_final", "label": "Full and final statement", "version": 1, "merge_fields": [
         "full_name", "employee_code", "relieving_date", "letter_date", "company_name", "signatory_name",
         "signatory_role"]},
 ]
@@ -110,26 +110,26 @@ class Letters(unittest.TestCase):
 
     def pdf(self, **k):
         a = dict(doctype="Job Offer", name=OFFER, tf_ref="hire:1:offer:1", tf_user="ravi.hr",
-                 print_format="TF Offer letter 1", fields=dict(SENT))
+                 print_format="TF Offer 1", fields=dict(SENT))
         a.update(k)
         return self.l.letter_pdf(**a)
 
     # setup_letters
     def test_one_format_per_letter_named_by_label_and_version(self):
-        self.assertEqual(self.store.inserted, ["TF Offer letter 1", "TF Appointment letter 1", "TF Increment letter 1",
-                                               "TF Full and final settlement letter 1"])
-        pf = self.store.docs[("Print Format", "TF Increment letter 1")]
+        self.assertEqual(self.store.inserted, ["TF Offer 1", "TF Appointment 1", "TF Increment 1",
+                                               "TF Full and final statement 1"])
+        pf = self.store.docs[("Print Format", "TF Increment 1")]
         self.assertEqual((pf["doc_type"], pf["custom_format"], pf["print_format_type"]), ("Employee Promotion", 1, "Jinja"))
 
     def test_an_existing_format_is_never_edited(self):
-        self.store.docs[("Print Format", "TF Offer letter 1")]["html"] = "kept"
+        self.store.docs[("Print Format", "TF Offer 1")]["html"] = "kept"
         out = self.l.setup_letters(PACK)
         self.assertEqual(out["made"], [])
-        self.assertEqual(self.store.docs[("Print Format", "TF Offer letter 1")]["html"], "kept")
+        self.assertEqual(self.store.docs[("Print Format", "TF Offer 1")]["html"], "kept")
 
     def test_a_new_version_is_a_new_format(self):
         out = self.l.setup_letters([dict(PACK[0], version=2)])
-        self.assertEqual(out["made"], ["TF Offer letter 2"])
+        self.assertEqual(out["made"], ["TF Offer 2"])
 
     def test_a_merge_field_from_neither_source_fails_at_load_naming_letter_and_field(self):
         with self.assertRaisesRegex(_Throw, "letter offer: merge field basic_pay"):
@@ -194,7 +194,7 @@ class Letters(unittest.TestCase):
 
     def test_refuses_a_format_that_is_not_tf_or_for_another_doctype(self):
         self.store.docs[("Print Format", "Standard")] = {"doc_type": "Job Offer", "custom_format": 1, "html": ""}
-        for pf in ("Standard", "TF Increment letter 1", "TF Nothing 1"):
+        for pf in ("Standard", "TF Increment 1", "TF Nothing 1"):
             with self.assertRaisesRegex(_Throw, "not a TF print format"):
                 self.pdf(print_format=pf)
 
