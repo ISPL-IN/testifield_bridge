@@ -1,12 +1,16 @@
 """The HR pack's masters on a Frappe HR site (testifield#400; hr handoff of 2 Dec): the fixtures that
 ops/erpnext/hr-fixtures/build.mjs makes, loaded the same way every time.
 
-Every record is matched on tf_ref, never on its name. A changed label renames the record
-(frappe.rename_doc) before the records that link to it load; a link is resolved through the tf_ref of
-the record it names in the same file. Nothing is deleted: a record the file omits is left as it is, and
-a row the file marks disabled is disabled where the doctype has the field. Labels and descriptions are
-loaded as plain text. The whole file is checked and planned before the first write, and loaded in one
-transaction: a refusal writes nothing. Loading the same file twice changes nothing.
+Every record is matched on tf_ref, never on its name. A record the site lacks is made. A record the site
+holds is changed (a changed label renames it, frappe.rename_doc, so its links follow) only when the load is
+asked to apply changes: these are live pay and leave rules (what counts as wages, whether a leave is paid),
+so by default the changes are reported, by tf_ref and field, and nothing on an existing record is written
+(PR 423 review). A link is resolved through the tf_ref of the record it names in the same file. Nothing is
+deleted: a record the file omits is left as it is, and a row the file marks disabled is disabled where the
+doctype has the field. Labels and descriptions are loaded as plain text. The whole file is checked and
+planned first: a refusal there writes nothing, not even the custom fields, which are added just before the
+first record is written; the records then load in one transaction. Loading the same file twice changes
+nothing.
 """
 import json
 import re
@@ -141,7 +145,8 @@ def _plan(records, company, role_map, earned_leave):
             want = vals.get(field) if field else None
         if dt != "Department" and NAME_FROM[dt] and not want:
             frappe.throw(_("{0} ({1}): no label").format(at, ref))
-        found = frappe.db.get_value(dt, {"tf_ref": ref}, "name")
+        # before the first load the column is not there yet: nothing can carry this tf_ref
+        found = frappe.db.get_value(dt, {"tf_ref": ref}, "name") if frappe.db.has_column(dt, "tf_ref") else None
         if found and dt == "Department" and frappe.db.get_value(dt, found, "company") != company:
             frappe.throw(_("{0} carries tf_ref {1} for another company: one company's masters per site").format(found, ref))
         # a name already taken by a record that is not this one: never adopted by name, a person decides
@@ -185,10 +190,11 @@ def _same(doc, vals):
     return True
 
 
-def load_fixtures(records, company=None, role_map=None, earned_leave=None):
+def load_fixtures(records, company=None, role_map=None, earned_leave=None, apply_changes=False):
     """Load the HR fixtures (the records, or their JSON, as hr-setup.sh passes them) for company. role_map
     maps each pack owner role (hr, stores, in_charge ...) to a role on this site; earned_leave gives the
-    company's {frequency, rounding}. Returns the counts. Run by bench execute only: it is not whitelisted,
+    company's {frequency, rounding}. apply_changes writes the changes to records the site already holds;
+    without it they are only reported (pending). Returns the counts. Run by bench execute only: it is not whitelisted,
     so no request reaches it."""
     if frappe.session.user != "Administrator" and "System Manager" not in frappe.get_roles():
         frappe.throw(_("Only a System Manager loads the HR fixtures"), frappe.PermissionError)
@@ -196,11 +202,11 @@ def load_fixtures(records, company=None, role_map=None, earned_leave=None):
         role_map = json.loads(role_map)
     if isinstance(earned_leave, str):
         earned_leave = json.loads(earned_leave)
-    ensure_fixture_fields()
     records = _read(records)
     company = _company(company)
     planned = _plan(records, company, role_map, earned_leave)
-    out = {"made": [], "renamed": [], "changed": [], "unchanged": 0}
+    ensure_fixture_fields()
+    out = {"made": [], "renamed": [], "changed": [], "unchanged": 0, "pending": []}
     names = {}                                  # tf_ref -> the record's name on this site, as loaded
     try:
         for p in planned:
@@ -209,6 +215,17 @@ def load_fixtures(records, company=None, role_map=None, earned_leave=None):
                 vals["interview_type"] = names.get(p["links"]["interview_type"]) if p["links"]["interview_type"] else None
                 vals["expected_skill_set"] = [{"skill": names[s]} for s in p["links"]["skills"]]
             name = p["found"]
+            if name and not apply_changes:
+                doc = frappe.get_doc(dt, name)
+                diff = sorted(k for k in vals if k != "name" and not _same(doc, {k: vals[k]}))
+                if p["want"] and name != p["want"]:
+                    diff = ["name"] + diff
+                if diff:
+                    out["pending"].append({"tf_ref": p["tf_ref"], "fields": diff})
+                else:
+                    out["unchanged"] += 1
+                names[p["tf_ref"]] = name
+                continue
             if name and p["want"] and name != p["want"]:
                 frappe.rename_doc(dt, name, p["want"], force=True)
                 out["renamed"].append(p["tf_ref"])

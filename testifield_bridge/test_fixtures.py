@@ -53,7 +53,9 @@ def _stub():
     def commit():
         store.commits += 1
         snapshot()
-    f.db = types.SimpleNamespace(get_value=get_value, exists=exists, commit=commit, rollback=rollback)
+    store.columns = False
+    f.db = types.SimpleNamespace(get_value=get_value, exists=exists, commit=commit, rollback=rollback,
+                                 has_column=lambda dt, col: store.columns)
     f.get_all = lambda dt, pluck=None: [n for (t, n) in store.docs if t == dt]
 
     class Doc(dict):
@@ -107,6 +109,7 @@ def _stub():
     cf = types.ModuleType("frappe.custom.doctype.custom_field.custom_field")
     def create_custom_fields(fields, ignore_validate=False, update=False):
         store.fields = fields
+        store.columns = True
     cf.create_custom_fields = create_custom_fields
     for m in ("frappe.custom", "frappe.custom.doctype", "frappe.custom.doctype.custom_field"):
         sys.modules[m] = types.ModuleType(m)
@@ -202,14 +205,14 @@ class Fixtures(unittest.TestCase):
         fix[10]["interview_type"], fix[10]["expected_skill_set"] = "Field technician", [{"skill": "Experience in years"}]
         fix[0]["department_name"] = "Site operations"                       # Department renamed
         fix[9]["title"] = "Before joining"                                  # a series: changed in place
-        out = self.load(fix)
+        out = self.load(fix, apply_changes=True)
         self.assertEqual(sorted(out["renamed"]), ["hr-pack:department:operations", "hr-pack:kit:tech", "hr-pack:skill:experience"])
         self.assertIn(("Department", "Site operations - AI"), self.store.docs)
         self.assertNotIn(("Department", "Operations - AI"), self.store.docs)
         r = self.doc("Interview Round", "Technician: HR screen")
         self.assertEqual((r["interview_type"], r["expected_skill_set"]), ("Field technician", [{"skill": "Experience in years"}]))
         self.assertEqual(self.doc("Employee Onboarding Template", "HR-EMP-ONT-00001")["title"], "Before joining")
-        self.assertEqual(self.load(fix)["changes"], 0)
+        self.assertEqual(self.load(fix, apply_changes=True)["changes"], 0)
 
     def test_a_record_the_file_omits_is_left_and_nothing_is_deleted(self):
         self.load()
@@ -268,6 +271,30 @@ class Fixtures(unittest.TestCase):
         self.store.docs[("Company", "Other Co")] = {"abbr": "OC"}
         with self.assertRaisesRegex(_Throw, "2 companies"):
             self.load()
+
+    def test_changes_to_existing_records_are_reported_not_written_unless_asked(self):
+        self.load()
+        fix = copy.deepcopy(FIX)
+        fix[6]["tf_wage"] = 0                                               # Basic no longer counts as wages
+        fix[3]["is_lwp"] = 1                                                # casual leave unpaid
+        fix[7]["skill_name"] = "Experience in years"                        # a rename
+        fix[10]["expected_skill_set"] = [{"skill": "Experience in years"}]
+        before = copy.deepcopy(self.store.docs)
+        out = self.load(fix)
+        self.assertEqual(out["changes"], 0)
+        self.assertEqual(self.store.docs, before)
+        self.assertEqual(sorted((p["tf_ref"], tuple(p["fields"])) for p in out["pending"]),
+                         [("hr-pack:component:basic", ("tf_wage",)), ("hr-pack:leave:casual", ("is_lwp",)),
+                          ("hr-pack:skill:experience", ("name", "skill_name"))])
+        out = self.load(fix, apply_changes=True)
+        self.assertEqual(out["changes"], 3)                                 # the round's link followed the rename
+        self.assertEqual(self.doc("Salary Component", "Basic")["tf_wage"], 0)
+
+    def test_a_refusal_in_the_checks_adds_no_field(self):
+        self.store.docs[("Leave Type", "Casual Leave")] = {"leave_type_name": "Casual Leave"}
+        with self.assertRaises(_Throw):
+            self.load()
+        self.assertIsNone(self.store.fields)
 
     def test_the_records_may_come_as_json(self):
         import json
