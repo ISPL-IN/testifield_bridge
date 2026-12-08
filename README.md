@@ -78,7 +78,26 @@ On a site with Frappe HR (testifield#278; Testifield's spec `finance-core-bridge
 - **Webhooks back** (testifield#279):
   - The Employee's body carries exactly twelve fields: designation, department, grade, reports_to, date_of_joining, relieving_date, status, first_name, tf_trade, tf_category, date_of_birth and gender. It never carries bank, PAN, UAN, ESI, salary or address. As for every HR doctype, it is sent only for an Employee carrying a `tf_ref`.
   - A Salary Structure Assignment sends `employee`, `salary_structure` and `tf_employee_ref`, never `base` or an amount, so Testifield can run its wage test on a structure assigned in Desk. It is sent on submit and cancel only, and only for an Employee Testifield made: `tf_employee_ref` is a read-only field that Frappe fetches from the Employee's `tf_ref` on each save. The webhook's condition is `doc.get("tf_employee_ref")`, which reads a missing field as empty rather than failing the submit. A webhook condition can't look up the Employee.
+- **Letters** (testifield#283; the spec's *The Employee sync*, 5):
+  - `letters.setup_letters(templates)` makes one print format per letter per template version, named `TF <label> <version>`, for the offer (Job Offer), appointment (Appointment Letter), increment (Employee Promotion) and full and final (Full and Final Statement) letters. It never edits one that exists: a new wording is a new version; an existing one that is not the frame fails the load, naming it. A template must name every field the letter's frame prints, and each must come from the document (and exist on the site's doctype) or be on the letter's sent list, or the load fails naming the letter and field; no sent field may name pay; a label is plain words and a version a whole number.
+  - **`letters.letter_pdf(doctype, name, tf_ref, tf_user, print_format, fields)`**, called by `testifield-hr` only, renders the document carrying `tf_ref` in a TF print format for its doctype, with exactly the letter's sent fields (text, at most 140 characters, no control characters or `<` `>`), and returns the PDF (base64) and the SHA-256 of the rendered HTML. It refuses a TF format whose html is not the frame it was made with (edited in Desk, or made by hand), a draft or cancelled document of a submittable doctype, a rejected Job Offer, and a render missing a sent value in its own marked place. It renders the frame it has just checked, never a second read of the format, and a sent value may not be blank. Every pay figure is printed from the document only; the PDF carries it to Testifield, which hands it on and keeps only the hash and the version. Every value is escaped where it is printed. It writes nothing.
 - No error names a person or a value.
+
+## The HR masters from the pack
+
+On a site with Frappe HR (testifield#400): **`fixtures.load_fixtures(records, company, role_map, earned_leave)`**, run by `bench execute` only (not whitelisted, System Manager), loads the fixtures `ops/erpnext/hr-fixtures/build.mjs` makes. These are Department, Employee Grade, Leave Type, Expense Claim Type, Salary Component, Skill, Interview Type, the onboarding and separation templates, and Interview Round.
+- **Fields.** It adds `tf_ref` (unique) on those ten doctypes, `tf_statutory` on Leave Type and `tf_wage` on Salary Component.
+- **Matching.** Every record is matched on `tf_ref`, never on its name. A record that already holds the name a row wants, without that `tf_ref`, stops the load, and a person links or renames it.
+- **Changes to records the site holds** are live pay and leave rules, so they are written only with `apply_changes`. Without it they are reported (`pending`: each `tf_ref` and its fields), and nothing on an existing record is written. A record the site lacks is always made.
+- **Label changes.** With `apply_changes`, a changed label renames the record (`frappe.rename_doc`), so its links follow. A template, named by series, changes in place.
+- **Links.** An Interview Round's type and skills are resolved through the `tf_ref` of the record in the same file that they name.
+- **Plain text.** Labels and descriptions are loaded as plain text, with tags stripped.
+- **Company and roles.**
+  - Department takes the company: the site's only one, or the one named. A Department carrying the `tf_ref` for another company is refused, so each site holds one company's masters.
+  - Each activity's owner (`Owner: hr.`) becomes the role the role map gives. An unmapped owner stops the load.
+- **Earned leave.** Its frequency and rounding are the company's to give, never guessed. Without them the load stops.
+- **Nothing deleted.** A row marked disabled is disabled where the doctype has the field. A record the file omits is left as it is.
+- **One check, one transaction.** The whole file is checked before anything is written, so a refusal writes nothing, not even the custom fields, which are added just before the first record. The records then load in one transaction. A second load of the same file reports zero changes.
 
 ## Recruitment
 
