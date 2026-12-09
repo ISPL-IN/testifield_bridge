@@ -231,7 +231,8 @@ def load_fixtures(records, company=None, role_map=None, earned_leave=None, apply
                 continue
             if name and p["want"] and name != p["want"]:
                 frappe.rename_doc(dt, name, p["want"], force=True)
-                out["renamed"].append(p["tf_ref"])
+                # the old and the new name, in the run's own record (testifield PR 423 review)
+                out["renamed"].append({"tf_ref": p["tf_ref"], "from": name, "to": p["want"]})
                 name = p["want"]
             if name:
                 doc = frappe.get_doc(dt, name)

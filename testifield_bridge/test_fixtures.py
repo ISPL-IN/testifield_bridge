@@ -206,7 +206,10 @@ class Fixtures(unittest.TestCase):
         fix[0]["department_name"] = "Site operations"                       # Department renamed
         fix[9]["title"] = "Before joining"                                  # a series: changed in place
         out = self.load(fix, apply_changes=True)
-        self.assertEqual(sorted(out["renamed"]), ["hr-pack:department:operations", "hr-pack:kit:tech", "hr-pack:skill:experience"])
+        self.assertEqual(sorted((r["tf_ref"], r["from"], r["to"]) for r in out["renamed"]),
+                         [("hr-pack:department:operations", "Operations - AI", "Site operations - AI"),
+                          ("hr-pack:kit:tech", "Technician", "Field technician"),
+                          ("hr-pack:skill:experience", "Experience", "Experience in years")])
         self.assertIn(("Department", "Site operations - AI"), self.store.docs)
         self.assertNotIn(("Department", "Operations - AI"), self.store.docs)
         r = self.doc("Interview Round", "Technician: HR screen")
