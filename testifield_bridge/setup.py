@@ -64,6 +64,13 @@ def ensure_custom_fields():
                 "description": "Who in Testifield caused this posting",
             },
         ]
+    # each order line's id (testifield#399): a receipt line finds its order row by it, never by item code;
+    # copied on amend, so an amended order's lines keep their ids
+    fields["Purchase Order Item"] = [
+        {"fieldname": "tf_line", "label": "Testifield line", "fieldtype": "Data", "length": 140,
+         "insert_after": "item_code", "read_only": 1, "no_copy": 0, "in_list_view": 0,
+         "description": "The Testifield order line this row is"},
+    ]
     create_custom_fields(fields, ignore_validate=True, update=True)
     frappe.db.commit()
 

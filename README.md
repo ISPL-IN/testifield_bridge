@@ -8,7 +8,9 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   document it creates, indexed, shown in the standard filter) and `tf_user`
   (who in Testifield caused the posting) on Project, Stock Entry, Purchase
   Receipt, Purchase Invoice, Sales Invoice, Journal Entry, Payment Entry,
-  Warehouse and Cost Center.
+  Warehouse, Cost Center and Purchase Order (0.1.29, testifield#399). Purchase
+  Order Item carries `tf_line`, read-only and kept on amend: the Testifield
+  order line a row is, so a receipt line finds its order row by id.
 - **Webhooks** on those doctypes (after insert, on submit, on cancel, on
   update after submit), posting a JSON body to Testifield and signing it with
   the shared secret (`X-Frappe-Webhook-Signature`, base64 HMAC-SHA256). The

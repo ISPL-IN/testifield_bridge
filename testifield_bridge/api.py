@@ -6,6 +6,7 @@ from frappe import _
 TF_DOCTYPES = [
     "Project", "Stock Entry", "Purchase Receipt", "Purchase Invoice",
     "Sales Invoice", "Journal Entry", "Payment Entry", "Warehouse", "Cost Center",
+    "Purchase Order",     # an issued buy order (testifield#399)
 ]
 
 
