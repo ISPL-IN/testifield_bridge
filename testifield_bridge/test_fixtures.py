@@ -26,7 +26,7 @@ def _stub():
     f.get_roles = lambda: ["System Manager"]
     store = types.SimpleNamespace(docs={}, writes=[], fields=None, commits=0, rollbacks=0, series={})
     store.docs[("Company", "Acme Infra")] = {"abbr": "AI"}
-    for role in ("HR User", "Stock User", "Projects Manager"):
+    for role in ("HR User", "Stock User", "Projects Manager", "System Manager", "Administrator"):
         store.docs[("Role", role)] = {}
     f.store = store
 
@@ -42,7 +42,7 @@ def _stub():
                     return n if field == "name" else d.get(field)
             return None
         n = find(dt, filters)
-        return store.docs[(dt, n)].get(field) if n else None
+        return (n if field == "name" else store.docs[(dt, n)].get(field)) if n else None
     def exists(dt, name):
         return (dt == "DocType") or find(dt, name) is not None
     def snapshot():
@@ -240,7 +240,7 @@ class Fixtures(unittest.TestCase):
             self.load(role_map={"hr": "HR User"})
         with self.assertRaisesRegex(_Throw, "owner role hr is not mapped"):
             self.load(role_map={"hr": "No Such Role", "stores": "Stock User"})
-        for admin in ("System Manager", "Administrator"):
+        for admin in ("System Manager", "Administrator", "system manager", " ADMINISTRATOR "):
             with self.assertRaisesRegex(_Throw, "may not be mapped"):
                 self.load(role_map={"hr": admin, "stores": "Stock User"})
         self.assertEqual(self.store.writes, [])
