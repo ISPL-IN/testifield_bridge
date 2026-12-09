@@ -126,6 +126,8 @@ def _plan(records, company, role_map, earned_leave):
                 if not m:
                     frappe.throw(_("{0} ({1}): an activity names no owner").format(at, ref))
                 role = (role_map or {}).get(m.group(1))
+                if role in ("System Manager", "Administrator"):
+                    frappe.throw(_("the owner role {0} may not be mapped to {1}").format(m.group(1), role))
                 if not role or not frappe.db.exists("Role", role):
                     frappe.throw(_("the owner role {0} is not mapped to a role on this site: give it in the role map").format(m.group(1)))
                 acts.append({**{k: _plain(v) for k, v in a.items()}, "role": role})
@@ -218,10 +220,11 @@ def load_fixtures(records, company=None, role_map=None, earned_leave=None, apply
             if name and not apply_changes:
                 doc = frappe.get_doc(dt, name)
                 diff = sorted(k for k in vals if k != "name" and not _same(doc, {k: vals[k]}))
-                if p["want"] and name != p["want"]:
+                rename = p["want"] and name != p["want"]
+                if rename:
                     diff = ["name"] + diff
                 if diff:
-                    out["pending"].append({"tf_ref": p["tf_ref"], "fields": diff})
+                    out["pending"].append({"tf_ref": p["tf_ref"], "fields": diff, **({"rename": [name, p["want"]]} if rename else {})})
                 else:
                     out["unchanged"] += 1
                 names[p["tf_ref"]] = name

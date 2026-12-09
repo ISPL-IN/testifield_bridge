@@ -237,6 +237,9 @@ class Fixtures(unittest.TestCase):
             self.load(role_map={"hr": "HR User"})
         with self.assertRaisesRegex(_Throw, "owner role hr is not mapped"):
             self.load(role_map={"hr": "No Such Role", "stores": "Stock User"})
+        for admin in ("System Manager", "Administrator"):
+            with self.assertRaisesRegex(_Throw, "may not be mapped"):
+                self.load(role_map={"hr": admin, "stores": "Stock User"})
         self.assertEqual(self.store.writes, [])
 
     def test_html_is_stripped_from_labels_and_descriptions(self):
@@ -286,6 +289,8 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(sorted((p["tf_ref"], tuple(p["fields"])) for p in out["pending"]),
                          [("hr-pack:component:basic", ("tf_wage",)), ("hr-pack:leave:casual", ("is_lwp",)),
                           ("hr-pack:skill:experience", ("name", "skill_name"))])
+        self.assertEqual([p.get("rename") for p in out["pending"] if p["tf_ref"] == "hr-pack:skill:experience"],
+                         [["Experience", "Experience in years"]])
         out = self.load(fix, apply_changes=True)
         self.assertEqual(out["changes"], 3)                                 # the round's link followed the rename
         self.assertEqual(self.doc("Salary Component", "Basic")["tf_wage"], 0)
