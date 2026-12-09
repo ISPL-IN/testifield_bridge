@@ -26,7 +26,7 @@ def _stub():
     f.get_roles = lambda: ["System Manager"]
     store = types.SimpleNamespace(docs={}, writes=[], fields=None, commits=0, rollbacks=0, series={})
     store.docs[("Company", "Acme Infra")] = {"abbr": "AI"}
-    for role in ("HR User", "Stock User", "Projects Manager"):
+    for role in ("HR User", "Stock User", "Projects Manager", "System Manager", "Administrator"):
         store.docs[("Role", role)] = {}
     f.store = store
 
@@ -42,7 +42,7 @@ def _stub():
                     return n if field == "name" else d.get(field)
             return None
         n = find(dt, filters)
-        return store.docs[(dt, n)].get(field) if n else None
+        return (n if field == "name" else store.docs[(dt, n)].get(field)) if n else None
     def exists(dt, name):
         return (dt == "DocType") or find(dt, name) is not None
     def snapshot():
@@ -206,7 +206,10 @@ class Fixtures(unittest.TestCase):
         fix[0]["department_name"] = "Site operations"                       # Department renamed
         fix[9]["title"] = "Before joining"                                  # a series: changed in place
         out = self.load(fix, apply_changes=True)
-        self.assertEqual(sorted(out["renamed"]), ["hr-pack:department:operations", "hr-pack:kit:tech", "hr-pack:skill:experience"])
+        self.assertEqual(sorted((r["tf_ref"], r["from"], r["to"]) for r in out["renamed"]),
+                         [("hr-pack:department:operations", "Operations - AI", "Site operations - AI"),
+                          ("hr-pack:kit:tech", "Technician", "Field technician"),
+                          ("hr-pack:skill:experience", "Experience", "Experience in years")])
         self.assertIn(("Department", "Site operations - AI"), self.store.docs)
         self.assertNotIn(("Department", "Operations - AI"), self.store.docs)
         r = self.doc("Interview Round", "Technician: HR screen")
@@ -237,7 +240,7 @@ class Fixtures(unittest.TestCase):
             self.load(role_map={"hr": "HR User"})
         with self.assertRaisesRegex(_Throw, "owner role hr is not mapped"):
             self.load(role_map={"hr": "No Such Role", "stores": "Stock User"})
-        for admin in ("System Manager", "Administrator"):
+        for admin in ("System Manager", "Administrator", "system manager", " ADMINISTRATOR "):
             with self.assertRaisesRegex(_Throw, "may not be mapped"):
                 self.load(role_map={"hr": admin, "stores": "Stock User"})
         self.assertEqual(self.store.writes, [])

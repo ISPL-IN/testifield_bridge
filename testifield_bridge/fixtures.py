@@ -126,10 +126,12 @@ def _plan(records, company, role_map, earned_leave):
                 if not m:
                     frappe.throw(_("{0} ({1}): an activity names no owner").format(at, ref))
                 role = (role_map or {}).get(m.group(1))
-                if role in ("System Manager", "Administrator"):
-                    frappe.throw(_("the owner role {0} may not be mapped to {1}").format(m.group(1), role))
-                if not role or not frappe.db.exists("Role", role):
+                # the site's own name for it: the lookup ignores case, so the block below must too (PR 423 review)
+                role = frappe.db.get_value("Role", role.strip(), "name") if isinstance(role, str) and role.strip() else None
+                if not role:
                     frappe.throw(_("the owner role {0} is not mapped to a role on this site: give it in the role map").format(m.group(1)))
+                if role.strip().lower() in ("system manager", "administrator"):
+                    frappe.throw(_("the owner role {0} may not be mapped to {1}").format(m.group(1), role))
                 acts.append({**{k: _plain(v) for k, v in a.items()}, "role": role})
             vals["activities"] = acts
         if dt == "Interview Round":
@@ -231,7 +233,8 @@ def load_fixtures(records, company=None, role_map=None, earned_leave=None, apply
                 continue
             if name and p["want"] and name != p["want"]:
                 frappe.rename_doc(dt, name, p["want"], force=True)
-                out["renamed"].append(p["tf_ref"])
+                # the old and the new name, in the run's own record (testifield PR 423 review)
+                out["renamed"].append({"tf_ref": p["tf_ref"], "from": name, "to": p["want"]})
                 name = p["want"]
             if name:
                 doc = frappe.get_doc(dt, name)
