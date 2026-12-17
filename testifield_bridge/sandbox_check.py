@@ -48,7 +48,9 @@ def _is_sandbox():
     return type(value) is int and value == 1
 
 
-def gratuity_submit_check(sandbox=0):
+def _guard(sandbox):
+    """Only on a sandbox: the caller says so, the site's own config says so, and the site holds the
+    sandbox's company and no other."""
     if int(sandbox or 0) != 1:
         frappe.throw("sandbox only (TF_SANDBOX=1): this makes a test employee and salary data")
     # the argument is the caller's word; the site's own config must say so too, so a bench
@@ -62,6 +64,10 @@ def gratuity_submit_check(sandbox=0):
         others = sorted(c for c in companies if c != COMPANY)
         frappe.throw(f"this site holds {', '.join(others) or 'no company'}"
                      f"{'' if COMPANY in companies else ' and not ' + COMPANY}: not a sandbox, nothing is made")
+
+
+def gratuity_submit_check(sandbox=0):
+    _guard(sandbox)
     frappe.set_user("Administrator")
     # what a run killed half-way left behind is put right first: the HR Manager user disabled,
     # and any of the check's own gratuities still submitted cancelled (never deleted)
@@ -315,3 +321,141 @@ def _cancel(name):
         frappe.throw(f"Gratuity {name} is not the check's own: it is not cancelled")
     doc.flags.ignore_permissions = True
     doc.cancel()
+
+
+# ---- the attendance and leave behaviours (testifield#444; finance-core-bridge.md, Attendance and leave) ----
+
+LEAVE_EMPLOYEE = "TF Sandbox Leave"
+INACTIVE_EMPLOYEE = "TF Sandbox Inactive"
+LEAVE_TYPE = "TF Sandbox Leave Type"
+
+
+def attendance_leave_check(sandbox=0):
+    """Sandbox only: what Frappe HR does that the spec's table records, on this site's hrms. It records:
+    payroll_based_on; whether a Leave Application draft over a day with submitted Present attendance is
+    refused; whether an approved leave's submit makes On Leave attendance; and what Attendance refuses (a
+    future date, an inactive Employee, a date before joining). Everything it makes is cancelled again,
+    never deleted. Prints one JSON line: the outcomes, the date and ok, and nothing of the site's data.
+
+        bench --site <site> execute testifield_bridge.sandbox_check.attendance_leave_check --kwargs '{"sandbox": 1}'
+    """
+    _guard(sandbox)
+    frappe.set_user("Administrator")
+    fx = _leave_fixtures()
+    _undo(_leftovers(fx))                       # a run killed half-way: its documents cancelled first
+    frappe.db.commit()
+    made = []
+    out = {"payroll_based_on": frappe.db.get_single_value("Payroll Settings", "payroll_based_on")}
+    try:
+        out["leave_draft_over_present"] = _outcome(lambda: _draft_over_present(fx, made))
+        out["on_leave_made_on_submit"] = _outcome(lambda: _on_leave_on_submit(fx, made))
+        out["attendance_future_date"] = _outcome(lambda: _attendance(fx["employee"], fx["future"], fx, made))
+        out["attendance_inactive_employee"] = _outcome(lambda: _attendance(fx["inactive"], fx["day"], fx, made))
+        out["attendance_before_joining"] = _outcome(lambda: _attendance(fx["employee"], fx["before"], fx, made))
+    finally:
+        _undo(made)
+        frappe.db.commit()
+    out["run_on"] = str(fx["today"])
+    out["ok"] = (out["leave_draft_over_present"] == "refused" and out["on_leave_made_on_submit"] == "made"
+                 and out["attendance_inactive_employee"] == "refused" and out["attendance_before_joining"] == "refused")
+    print(json.dumps(out))
+    return out
+
+
+def _outcome(step):
+    """A step's outcome in a word: what it returned, refused (a validation), or the error's class."""
+    try:
+        r = step()
+        frappe.db.commit()
+        return r or "accepted"
+    except frappe.ValidationError:
+        frappe.db.rollback()
+        return "refused"
+    except Exception as e:        # reported, never raised: the check says what happened
+        frappe.db.rollback()
+        return f"error: {type(e).__name__}"
+
+
+def _leave_fixtures():
+    from frappe.utils import add_days, add_years, getdate, nowdate
+    today = getdate(nowdate())
+    joined = add_years(today, -1)
+    holidays = _holiday_list(add_years(today, -3), add_years(today, 1))
+    employee = _plain_employee(LEAVE_EMPLOYEE, joined, holidays)
+    inactive = _plain_employee(INACTIVE_EMPLOYEE, joined, holidays)
+    frappe.db.set_value("Employee", inactive, "status", "Inactive")
+    if not frappe.db.exists("Leave Type", LEAVE_TYPE):
+        frappe.get_doc({"doctype": "Leave Type", "leave_type_name": LEAVE_TYPE, "allow_negative": 1,
+                        "include_holiday": 1}).insert(ignore_permissions=True)
+    frappe.db.commit()
+    return {"today": today, "employee": employee, "inactive": inactive, "company": COMPANY,
+            "day": add_days(today, -14), "leave_day": add_days(today, -13),
+            "future": add_days(today, 30), "before": add_days(joined, -1)}
+
+
+def _plain_employee(first_name, joined, holidays):
+    name = frappe.db.get_value("Employee", {"first_name": first_name, "company": COMPANY}, "name")
+    if name:
+        return name
+    e = frappe.new_doc("Employee")
+    e.first_name = first_name
+    e.company = COMPANY
+    e.gender = frappe.db.get_value("Gender", {}, "name")
+    e.date_of_birth = "1990-01-01"
+    e.date_of_joining = joined
+    e.status = "Active"
+    e.holiday_list = holidays
+    e.insert(ignore_permissions=True)
+    return e.name
+
+
+def _attendance(employee, day, fx, made, status="Present"):
+    a = frappe.get_doc({"doctype": "Attendance", "employee": employee, "attendance_date": day, "status": status,
+                        "company": fx["company"]})
+    a.insert(ignore_permissions=True)
+    a.submit()
+    made.append(("Attendance", a.name))
+    return "accepted"
+
+
+def _leave(fx, day, status):
+    return frappe.get_doc({"doctype": "Leave Application", "employee": fx["employee"], "leave_type": LEAVE_TYPE,
+                           "from_date": day, "to_date": day, "posting_date": fx["today"], "company": fx["company"],
+                           "status": status})
+
+
+def _draft_over_present(fx, made):
+    _attendance(fx["employee"], fx["day"], fx, made)
+    frappe.db.commit()                          # the pushed day stays; only the draft below is undone
+    _leave(fx, fx["day"], "Open").insert(ignore_permissions=True)
+    frappe.db.rollback()                        # a draft that went through is not kept
+    return "ACCEPTED"
+
+
+def _on_leave_on_submit(fx, made):
+    la = _leave(fx, fx["leave_day"], "Approved")
+    la.insert(ignore_permissions=True)
+    la.submit()
+    made.append(("Leave Application", la.name))
+    status = frappe.db.get_value("Attendance", {"employee": fx["employee"], "attendance_date": fx["leave_day"],
+                                                "docstatus": 1}, "status")
+    return "made" if status == "On Leave" else f"not made ({status or 'none'})"
+
+
+def _leftovers(fx):
+    out = []
+    for dt in ("Leave Application", "Attendance"):
+        for name in frappe.get_all(dt, filters={"employee": ["in", [fx["employee"], fx["inactive"]]], "docstatus": 1}, pluck="name"):
+            out.append((dt, name))
+    return out
+
+
+def _undo(made):
+    """Cancel what the check made, the leave before its attendance; never delete."""
+    for dt, name in sorted(made, key=lambda m: m[0] != "Leave Application"):
+        try:
+            d = frappe.get_doc(dt, name)
+            if d.docstatus == 1:
+                d.cancel()
+        except Exception:
+            frappe.db.rollback()

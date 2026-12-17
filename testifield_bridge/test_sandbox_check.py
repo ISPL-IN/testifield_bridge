@@ -291,3 +291,69 @@ class OwnDocumentsOnly(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(REAL, "runs without a site")
+class AttendanceLeaveCheck(unittest.TestCase):
+    """testifield#444: the four behaviours, recorded; only on a sandbox; everything it made cancelled."""
+
+    def setUp(self):
+        self.f = _stub()
+        self.f.db.get_single_value = lambda dt, field: "Leave"
+        for m in ("testifield_bridge.sandbox_check", "testifield_bridge.hr"):
+            sys.modules.pop(m, None)
+        self.sc = importlib.import_module("testifield_bridge.sandbox_check")
+        self.undone = []
+        self.sc._leave_fixtures = lambda: {"today": "2026-12-17", "employee": "HR-EMP-1", "inactive": "HR-EMP-2",
+                                           "company": "C", "day": "d", "leave_day": "l", "future": "f", "before": "b"}
+        self.sc._leftovers = lambda fx: [("Attendance", "ATT-OLD")]
+        self.sc._undo = lambda made: self.undone.append(list(made))
+        V = self.f.ValidationError
+
+        def refuse(*a):
+            raise V("no")
+        self.sc._draft_over_present = lambda fx, made: (made.append(("Attendance", "ATT-1")), refuse())[1]
+        self.sc._on_leave_on_submit = lambda fx, made: (made.append(("Leave Application", "LA-1")), "made")[1]
+
+        def attendance(emp, day, fx, made):
+            if emp == "HR-EMP-2" or day == "b":
+                refuse()
+            made.append(("Attendance", "ATT-F"))
+            return "accepted"
+        self.sc._attendance = attendance
+
+    def test_only_on_a_sandbox(self):
+        for s in (0, None, "0"):
+            with self.assertRaisesRegex(Exception, "sandbox only"):
+                self.sc.attendance_leave_check(sandbox=s)
+        self.f.conf = {}
+        with self.assertRaisesRegex(Exception, "tf_sandbox"):
+            self.sc.attendance_leave_check(sandbox=1)
+        self.f.conf, self.f.companies = {"tf_sandbox": 1}, ["INOV IT Solutions Pvt Ltd", "Client"]
+        with self.assertRaisesRegex(Exception, "Client"):
+            self.sc.attendance_leave_check(sandbox=1)
+        self.assertEqual(self.undone, [])
+
+    def test_records_each_behaviour_and_ok(self):
+        out = self.sc.attendance_leave_check(sandbox=1)
+        self.assertEqual(out, {"payroll_based_on": "Leave", "leave_draft_over_present": "refused", "on_leave_made_on_submit": "made",
+                               "attendance_future_date": "accepted", "attendance_inactive_employee": "refused",
+                               "attendance_before_joining": "refused", "run_on": "2026-12-17", "ok": True})
+
+    def test_leftovers_first_then_everything_it_made_is_cancelled(self):
+        self.sc.attendance_leave_check(sandbox=1)
+        self.assertEqual(self.undone[0], [("Attendance", "ATT-OLD")])
+        self.assertEqual(self.undone[1], [("Attendance", "ATT-1"), ("Leave Application", "LA-1"), ("Attendance", "ATT-F")])
+
+    def test_a_behaviour_other_than_the_spec_fails_ok_and_says_what_happened(self):
+        self.sc._draft_over_present = lambda fx, made: "ACCEPTED"
+        self.sc._on_leave_on_submit = lambda fx, made: (_ for _ in ()).throw(KeyError("x"))
+        out = self.sc.attendance_leave_check(sandbox=1)
+        self.assertEqual((out["leave_draft_over_present"], out["on_leave_made_on_submit"], out["ok"]), ("ACCEPTED", "error: KeyError", False))
+
+    def test_the_output_names_no_person(self):
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.sc.attendance_leave_check(sandbox=1)
+        self.assertNotIn("HR-EMP", buf.getvalue())

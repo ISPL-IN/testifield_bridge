@@ -33,6 +33,7 @@ HR_DOCTYPES = [
     "Appointment Letter", "Employee Onboarding", "Employee", "Leave Application", "Attendance Request",
     "Attendance", "Expense Claim", "Employee Advance", "Employee Promotion", "Employee Transfer",
     "Employee Separation", "Exit Interview", "Full and Final Statement", "Gratuity", "Additional Salary",
+    "Holiday List",       # made from the pack, one per state and year (testifield#444, #447)
 ]
 
 # Salary components the India set-up does not ship (hr-lifecycle.md, 6); rates come
@@ -480,3 +481,17 @@ def submit_gratuity(name, tf_ref, tf_user, employee, amount, modified):
     if abs(float(doc.get("amount") or 0) - float(amount)) >= 0.005:
         frappe.throw(_("Gratuity {0} would post {1}, not the {2} approved: approve it again").format(name, doc.get("amount"), amount))
     return {"name": doc.name, "docstatus": doc.docstatus, "existing": False}
+
+
+def payroll_based_on_attendance():
+    """Payroll Settings' payroll_based_on set to Attendance (testifield#444): on a site where Testifield pushes
+    attendance, an Absent day reaches pay only this way (Frappe HR's default, Leave, ignores Absent). Run by
+    hr-setup.sh where .env says attendance is pushed; not whitelisted. Idempotent."""
+    if frappe.db.get_single_value("Payroll Settings", "payroll_based_on") != "Attendance":
+        # through the document and its save, so Frappe's Version row records the change, who and when
+        # (testifield PR 458 review); never a raw set_single_value
+        settings = frappe.get_doc("Payroll Settings")
+        settings.payroll_based_on = "Attendance"
+        settings.save(ignore_permissions=True)
+        frappe.db.commit()
+    return {"payroll_based_on": frappe.db.get_single_value("Payroll Settings", "payroll_based_on")}
