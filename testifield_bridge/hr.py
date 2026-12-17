@@ -135,11 +135,15 @@ def ensure_hr_custom_fields(strict=False):
         ] + extra_fields(dt)
     # a salary structure assigned in Desk carries its Employee's tf_ref, fetched by Frappe on each
     # save, so its webhook goes only for an Employee Testifield made (testifield#279, PR 297 review)
+    # A leave decided in Desk is sent the same way: only for an Employee Testifield made, never a leave of
+    # anyone else on the site (testifield PR 458 security review)
+    employee_ref = {"fieldname": "tf_employee_ref", "label": "Testifield ref (employee)", "fieldtype": "Data", "length": 140,
+                    "insert_after": "employee", "fetch_from": "employee.tf_ref", "read_only": 1, "no_copy": 1,
+                    "description": "The employee's Testifield ref, fetched from the Employee: set means Testifield knows this person"}
     if frappe.db.exists("DocType", "Salary Structure Assignment"):
-        fields["Salary Structure Assignment"] = [
-            {"fieldname": "tf_employee_ref", "label": "Testifield ref (employee)", "fieldtype": "Data", "length": 140,
-             "insert_after": "employee", "fetch_from": "employee.tf_ref", "read_only": 1, "no_copy": 1,
-             "description": "The employee's Testifield ref, fetched from the Employee: set means Testifield knows this person"}]
+        fields["Salary Structure Assignment"] = [dict(employee_ref)]
+    if "Leave Application" in fields:
+        fields["Leave Application"].append(dict(employee_ref, insert_after="tf_user"))
     # tf_ref becomes unique only where no two records share a value. tf_ref is read-only
     # and set only by Testifield, so an empty string there is a blank, not a key: the
     # count is checked over non-empty values, and Frappe stores an empty unique field as
@@ -157,7 +161,25 @@ def ensure_hr_custom_fields(strict=False):
     create_custom_fields(fields, ignore_validate=True, update=True)
     if shared:
         frappe.log_error(title="testifield_bridge: tf_ref left not unique", message=str(shared))
+    if "Leave Application" in fields:
+        backfill_leave_employee_ref()
     return sorted(fields)
+
+
+def backfill_leave_employee_ref():
+    """A leave saved before tf_employee_ref existed has it empty, so its cancel would never reach Testifield
+    (testifield PR 458 security review). The field is the Employee's tf_ref, which Frappe fetches on save; here it
+    is filled once on the leaves of an Employee Testifield made, and only where it is empty. A derived,
+    read-only field: no leave's own data changes and its modified stays. Returns how many."""
+    made = {e.name: e.tf_ref for e in frappe.get_all("Employee", filters={"tf_ref": ["is", "set"]}, fields=["name", "tf_ref"])}
+    if not made:
+        return 0
+    n = 0
+    for la in frappe.get_all("Leave Application", filters={"employee": ["in", list(made)], "tf_employee_ref": ["is", "not set"]},
+                             fields=["name", "employee"]):
+        frappe.db.set_value("Leave Application", la.name, "tf_employee_ref", made[la.employee], update_modified=False)
+        n += 1
+    return n
 
 
 def ensure_hr_settings():
@@ -483,15 +505,35 @@ def submit_gratuity(name, tf_ref, tf_user, employee, amount, modified):
     return {"name": doc.name, "docstatus": doc.docstatus, "existing": False}
 
 
-def payroll_based_on_attendance():
+def payroll_based_on_attendance(apply_changes=False):
     """Payroll Settings' payroll_based_on set to Attendance (testifield#444): on a site where Testifield pushes
     attendance, an Absent day reaches pay only this way (Frappe HR's default, Leave, ignores Absent). Run by
-    hr-setup.sh where .env says attendance is pushed; not whitelisted. Idempotent."""
-    if frappe.db.get_single_value("Payroll Settings", "payroll_based_on") != "Attendance":
-        # through the document and its save, so Frappe's Version row records the change, who and when
-        # (testifield PR 458 review); never a raw set_single_value
-        settings = frappe.get_doc("Payroll Settings")
-        settings.payroll_based_on = "Attendance"
-        settings.save(ignore_permissions=True)
-        frappe.db.commit()
-    return {"payroll_based_on": frappe.db.get_single_value("Payroll Settings", "payroll_based_on")}
+    hr-setup.sh where .env says attendance is pushed; not whitelisted. Idempotent.
+
+    Every payroll run after it changes, so on a site that holds a Salary Slip or Payroll Entry (draft or
+    submitted), or whose unmarked days are counted Absent, the basis is changed only with apply_changes
+    (TF_PAYROLL_ON_ATTENDANCE_APPLY=1), as the fixtures loader holds pay rule changes (testifield PR 458
+    security review). The old value and the unmarked-day rule are returned, so the
+    log shows what was there and how a day nobody pushed is paid."""
+    before = frappe.db.get_single_value("Payroll Settings", "payroll_based_on")
+    out = {"before": before, "changed": False,
+           "unmarked_as": frappe.db.get_single_value("Payroll Settings", "consider_unmarked_attendance_as")}
+    if before != "Attendance":
+        # held where pay has been or is being run (a Salary Slip or Payroll Entry, draft or submitted), and where
+        # a day nobody pushed would be paid as absent the moment the basis flips (testifield PR 458 security review)
+        held = [why for why, hit in (
+            ("salary slips exist", frappe.db.exists("Salary Slip", {"docstatus": ["<", 2]})),
+            ("a payroll entry exists", frappe.db.exists("Payroll Entry", {"docstatus": ["<", 2]})),
+            ("unmarked days would be paid as absent", out["unmarked_as"] == "Absent")) if hit]
+        if held and not apply_changes:
+            out["held"] = "; ".join(held) + "; review, then set TF_PAYROLL_ON_ATTENDANCE_APPLY=1 to change the basis"
+        else:
+            # through the document and its save, so Frappe's Version row records the change, who and when
+            # (testifield PR 458 review); never a raw set_single_value
+            settings = frappe.get_doc("Payroll Settings")
+            settings.payroll_based_on = "Attendance"
+            settings.save(ignore_permissions=True)
+            frappe.db.commit()
+            out["changed"] = True
+    out["payroll_based_on"] = frappe.db.get_single_value("Payroll Settings", "payroll_based_on")
+    return out

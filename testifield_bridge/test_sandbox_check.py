@@ -307,7 +307,7 @@ class AttendanceLeaveCheck(unittest.TestCase):
         self.sc._leave_fixtures = lambda: {"today": "2026-12-17", "employee": "HR-EMP-1", "inactive": "HR-EMP-2",
                                            "company": "C", "day": "d", "leave_day": "l", "future": "f", "before": "b"}
         self.sc._leftovers = lambda fx: [("Attendance", "ATT-OLD")]
-        self.sc._undo = lambda made: self.undone.append(list(made))
+        self.sc._undo = lambda made: (self.undone.append(list(made)), 0)[1]
         V = self.f.ValidationError
 
         def refuse(*a):
@@ -338,7 +338,12 @@ class AttendanceLeaveCheck(unittest.TestCase):
         out = self.sc.attendance_leave_check(sandbox=1)
         self.assertEqual(out, {"payroll_based_on": "Leave", "leave_draft_over_present": "refused", "on_leave_made_on_submit": "made",
                                "attendance_future_date": "accepted", "attendance_inactive_employee": "refused",
-                               "attendance_before_joining": "refused", "run_on": "2026-12-17", "ok": True})
+                               "attendance_before_joining": "refused", "run_on": "2026-12-17", "left_behind": 0, "ok": True})
+
+    def test_a_document_it_could_not_cancel_is_counted_and_fails_ok(self):
+        self.sc._undo = lambda made: 1 if made and made[0] == ("Attendance", "ATT-1") else 0
+        out = self.sc.attendance_leave_check(sandbox=1)
+        self.assertEqual((out["left_behind"], out["ok"]), (1, False))
 
     def test_leftovers_first_then_everything_it_made_is_cancelled(self):
         self.sc.attendance_leave_check(sandbox=1)

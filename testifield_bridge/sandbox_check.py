@@ -342,7 +342,7 @@ def attendance_leave_check(sandbox=0):
     _guard(sandbox)
     frappe.set_user("Administrator")
     fx = _leave_fixtures()
-    _undo(_leftovers(fx))                       # a run killed half-way: its documents cancelled first
+    left = _undo(_leftovers(fx))                # a run killed half-way: its documents cancelled first
     frappe.db.commit()
     made = []
     out = {"payroll_based_on": frappe.db.get_single_value("Payroll Settings", "payroll_based_on")}
@@ -353,10 +353,13 @@ def attendance_leave_check(sandbox=0):
         out["attendance_inactive_employee"] = _outcome(lambda: _attendance(fx["inactive"], fx["day"], fx, made))
         out["attendance_before_joining"] = _outcome(lambda: _attendance(fx["employee"], fx["before"], fx, made))
     finally:
-        _undo(made)
+        left += _undo(made)
         frappe.db.commit()
     out["run_on"] = str(fx["today"])
-    out["ok"] = (out["leave_draft_over_present"] == "refused" and out["on_leave_made_on_submit"] == "made"
+    # a document the check could not cancel stays submitted on the site: counted, and the run is not ok
+    # (testifield PR 458 security review)
+    out["left_behind"] = left
+    out["ok"] = (left == 0 and out["leave_draft_over_present"] == "refused" and out["on_leave_made_on_submit"] == "made"
                  and out["attendance_inactive_employee"] == "refused" and out["attendance_before_joining"] == "refused")
     print(json.dumps(out))
     return out
@@ -451,7 +454,9 @@ def _leftovers(fx):
 
 
 def _undo(made):
-    """Cancel what the check made, the leave before its attendance; never delete."""
+    """Cancel what the check made, the leave before its attendance; never delete. Returns how many it
+    could not cancel."""
+    failed = 0
     for dt, name in sorted(made, key=lambda m: m[0] != "Leave Application"):
         try:
             d = frappe.get_doc(dt, name)
@@ -459,3 +464,5 @@ def _undo(made):
                 d.cancel()
         except Exception:
             frappe.db.rollback()
+            failed += 1
+    return failed

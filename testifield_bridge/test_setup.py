@@ -77,17 +77,21 @@ class Setup(unittest.TestCase):
         self.assertEqual(line["length"], 140)
 
     # testifield#444
-    def test_leave_and_holiday_webhooks_for_every_one_on_their_own_events_stale_ones_switched_off(self):
+    def test_leave_and_holiday_webhooks_on_their_own_events_stale_ones_switched_off(self):
         hr = importlib.import_module("testifield_bridge.hr")
         hr.hrms_installed = lambda: True
         hr.hr_doctypes_present = lambda: ["Leave Application", "Holiday List", "Employee Promotion"]
-        self.f.store.webhooks["TF Leave Application after_insert"] = {"name": "TF Leave Application after_insert", "enabled": 1}
+        self.f.store.webhooks["TF Leave Application after_insert"] = self.f.new_doc("Webhook")
+        self.f.store.webhooks["TF Leave Application after_insert"].update(name="TF Leave Application after_insert", enabled=1)
+        self.f.db.set_value = lambda *a: self.fail("switched off through the document's save, never a raw set_value")
         self.setup.ensure_webhooks(url="https://tf.example/hook", secret="s")
         w = self.f.store.webhooks
         self.assertEqual(sorted(k for k in w if k.startswith("TF Leave Application") and w[k].get("enabled")),
                          ["TF Leave Application on_cancel", "TF Leave Application on_submit"])
         self.assertEqual(w["TF Leave Application after_insert"]["enabled"], 0)
-        self.assertEqual(w["TF Leave Application on_submit"]["condition"], "")
+        # only a leave of an Employee Testifield made, never anyone else's on the site (PR 458 security review)
+        self.assertEqual(w["TF Leave Application on_submit"]["condition"], 'doc.get("tf_employee_ref")')
+        self.assertEqual(w["TF Leave Application on_cancel"]["condition"], 'doc.get("tf_employee_ref")')
         self.assertEqual(sorted(k for k in w if k.startswith("TF Holiday List")), ["TF Holiday List on_update"])
         self.assertEqual(w["TF Holiday List on_update"]["condition"], "")
         self.assertIn('"holidays": [', w["TF Holiday List on_update"]["webhook_json"])
