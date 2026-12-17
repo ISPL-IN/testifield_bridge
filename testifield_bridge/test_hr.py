@@ -352,6 +352,15 @@ class HrBridge(unittest.TestCase):
         self.assertEqual((f["fieldname"], f["fetch_from"], f["read_only"], f["fieldtype"]),
                          ("tf_employee_ref", "employee.tf_ref", 1, "Data"))
 
+    def test_a_leave_application_carries_its_employee_tf_ref_fetched_read_only(self):
+        # its webhook goes only for an Employee Testifield made (testifield PR 458 security review)
+        made, _logged = self._fields_stub({})
+        self.store.doctypes = set(self.store.doctypes) | {"Leave Application"}
+        self.hr.ensure_hr_custom_fields()
+        f = made["Leave Application"][-1]
+        self.assertEqual((f["fieldname"], f["fetch_from"], f["read_only"], f["insert_after"]),
+                         ("tf_employee_ref", "employee.tf_ref", 1, "tf_user"))
+
     def _fields_stub(self, shared_counts):
         made = {}
         cf = types.ModuleType("frappe.custom.doctype.custom_field.custom_field")

@@ -14,9 +14,10 @@ PLAIN_EVENTS = ["after_insert", "on_update"]
 WATCHED_HR_DOCTYPES = ["Salary Structure Assignment"]
 
 
-# every one, Desk's included, so a leave decided outside Testifield or a holiday changed in Desk is seen
-# (testifield#444; finance-core-bridge.md, Attendance and leave): a leave on its decision only, a holiday
-# list on every save; their bodies carry their own field lists (webhook_body.HR_BODY_FIELDS)
+# Desk's included, so a leave decided outside Testifield or a holiday changed in Desk is seen
+# (testifield#444; finance-core-bridge.md, Attendance and leave): a leave on its decision only and only for
+# an Employee Testifield made (tf_employee_ref, PR 458 security review), a holiday list on every save; their
+# bodies carry their own field lists (webhook_body.HR_BODY_FIELDS)
 EVERY_ONE = {"Leave Application": ["on_submit", "on_cancel"], "Holiday List": ["on_update"]}
 ALL_EVENTS = SUBMIT_EVENTS + ["on_update"]
 
@@ -96,7 +97,13 @@ def ensure_webhooks(url=None, secret=None):
         # an event this doctype no longer sends on (an earlier release's) is switched off, never deleted
         for ev in set(ALL_EVENTS) - set(webhook_events(dt)):
             if frappe.db.exists("Webhook", f"TF {dt} {ev}"):
-                frappe.db.set_value("Webhook", f"TF {dt} {ev}", "enabled", 0)
+                # through the document's save: its controller clears Frappe's webhook cache and a Version row
+                # records it, so the old event stops at once (testifield PR 458 security review)
+                old = frappe.get_doc("Webhook", f"TF {dt} {ev}")
+                if old.enabled:
+                    old.enabled = 0
+                    old.flags.ignore_permissions = True
+                    old.save()
         for ev in webhook_events(dt):
             name = f"TF {dt} {ev}"
             if frappe.db.exists("Webhook", name):
@@ -121,8 +128,11 @@ def ensure_webhooks(url=None, secret=None):
             # A salary structure assignment is made in Desk and carries no tf_ref of its own; it is
             # sent only for an Employee Testifield made, whose tf_ref Frappe fetches onto it
             # (tf_employee_ref): a webhook condition sees only doc and utils (PR 297 review)
-            wh.condition = ("" if dt in TF_DOCTYPES or dt in EVERY_ONE
-                            else ('doc.get("tf_employee_ref")' if dt in WATCHED_HR_DOCTYPES else "doc.tf_ref"))
+            # a leave goes only for an Employee Testifield made (its fetched tf_employee_ref), never anyone
+            # else's on the site; a holiday list names no person and goes on every save (PR 458 security review)
+            wh.condition = ("" if dt in TF_DOCTYPES or dt == "Holiday List"
+                            else ('doc.get("tf_employee_ref")' if dt in WATCHED_HR_DOCTYPES or dt == "Leave Application"
+                                  else "doc.tf_ref"))
             wh.set("webhook_headers", [])
             wh.append("webhook_headers", {"key": "Content-Type", "value": "application/json"})
             wh.enable_security = 1

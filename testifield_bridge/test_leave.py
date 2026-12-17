@@ -86,11 +86,10 @@ class LeaveBalance(unittest.TestCase):
             with self.assertRaises(_Throw):
                 self.ask(**k)
 
-    def test_payroll_based_on_set_to_attendance_once(self):
+    def _payroll(self, slips=False):
         hr = importlib.import_module("testifield_bridge.hr")
-        settings, commits = {"payroll_based_on": "Leave"}, []
+        settings, commits, saved = {"payroll_based_on": "Leave", "consider_unmarked_attendance_as": "Present"}, [], []
         self.f.db.get_single_value = lambda dt, field: settings[field]
-        saved = []
         class Doc(types.SimpleNamespace):
             def save(self, ignore_permissions=False):
                 settings["payroll_based_on"] = self.payroll_based_on
@@ -98,11 +97,27 @@ class LeaveBalance(unittest.TestCase):
         self.f.get_doc = lambda dt: Doc(payroll_based_on=settings["payroll_based_on"])
         self.f.db.set_single_value = lambda *a: self.fail("never a raw set_single_value: no change-log row")
         self.f.db.commit = lambda: commits.append(1)
-        self.assertEqual(hr.payroll_based_on_attendance(), {"payroll_based_on": "Attendance"})
-        self.assertEqual(hr.payroll_based_on_attendance(), {"payroll_based_on": "Attendance"})
+        self.f.db.exists = lambda dt, filters=None: slips and dt == "Salary Slip" and filters == {"docstatus": 1}
+        return hr, commits, saved
+
+    def test_payroll_based_on_set_to_attendance_once(self):
+        hr, commits, saved = self._payroll()
+        self.assertEqual(hr.payroll_based_on_attendance(),
+                         {"before": "Leave", "changed": True, "unmarked_as": "Present", "payroll_based_on": "Attendance"})
+        self.assertEqual(hr.payroll_based_on_attendance(),
+                         {"before": "Attendance", "changed": False, "unmarked_as": "Present", "payroll_based_on": "Attendance"})
         self.assertEqual(len(commits), 1, "a second run changes nothing")
         self.assertEqual(len(saved), 1, "through the document's save, so a Version row records it")
 
+    # PR 458 security review: every payroll run after it changes, so a site with pay already run waits for the flag
+    def test_a_site_with_submitted_salary_slips_keeps_its_basis_without_the_apply_flag(self):
+        hr, commits, saved = self._payroll(slips=True)
+        out = hr.payroll_based_on_attendance()
+        self.assertEqual((out["before"], out["changed"], out["payroll_based_on"]), ("Leave", False, "Leave"))
+        self.assertIn("TF_PAYROLL_ON_ATTENDANCE_APPLY", out["held"])
+        self.assertEqual((commits, saved), ([], []))
+        out = hr.payroll_based_on_attendance(apply_changes=True)
+        self.assertEqual((out["changed"], out["payroll_based_on"]), (True, "Attendance"))
 
 if __name__ == "__main__":
     unittest.main()
