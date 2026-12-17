@@ -101,6 +101,23 @@ On a site with Frappe HR (testifield#400): **`fixtures.load_fixtures(records, co
 - **Nothing deleted.** A row marked disabled is disabled where the doctype has the field. A record the file omits is left as it is.
 - **One check, one transaction.** The whole file is checked before anything is written, so a refusal writes nothing, not even the custom fields, which are added just before the first record. The records then load in one transaction. A second load of the same file reports zero changes.
 
+## Attendance and leave
+
+On a site with Frappe HR (testifield#444; Testifield's spec `finance-core-bridge.md`, *Attendance and leave*):
+- **Holiday List** carries `tf_ref`, like the other HR doctypes, unique where the data allows.
+- **Webhooks back, for every one** (Desk's included):
+  - a Leave Application on submit and cancel, carrying exactly name, employee, leave_type, from_date, to_date, half_day, half_day_date, total_leave_days, status, docstatus and tf_ref, and never the reason, the balance or the approver's name;
+  - a Holiday List on save, carrying its name, dates, weekly_off and tf_ref, with each holiday as its date and weekly_off only.
+  - An event an earlier release sent on is switched off, never deleted.
+- **`leave.leave_balance(employee, leave_type, from_date, to_date)`**, POST, `testifield-hr` only: the balance Frappe HR's `get_leave_balance_on` gives, as one number. It refuses an Employee `testifield-hr` may not read, an unknown Leave Type, or a date not in ISO form.
+- **`hr.payroll_based_on_attendance()`** sets Payroll Settings to pay on Attendance, where attendance is pushed (`hr-setup.sh`).
+- **`sandbox_check.attendance_leave_check`**, sandbox only, records on this site's hrms:
+  - payroll_based_on;
+  - whether a leave draft over a pushed Present day is refused;
+  - whether an approved leave makes On Leave attendance;
+  - what Attendance refuses (a future date, an inactive Employee, a date before joining).
+  It cancels everything it made and prints one JSON line.
+
 ## Recruitment
 
 On a site with Frappe HR (testifield#257):

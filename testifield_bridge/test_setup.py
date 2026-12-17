@@ -11,6 +11,25 @@ def _stub():
     f.store = types.SimpleNamespace(fields=None, commits=0)
     f.db = types.SimpleNamespace(commit=lambda: setattr(f.store, "commits", f.store.commits + 1))
     f.whitelist = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda fn: fn))
+    f.store.webhooks = {}
+    f.store.disabled = []
+    class Wh(dict):
+        def __getattr__(self, k): return self.get(k)
+        def __setattr__(self, k, v): self[k] = v
+        def set(self, k, v): self[k] = list(v)
+        def append(self, k, v): self.setdefault(k, []).append(v)
+        def get_password(self, *a, **k): return "s"
+        def save(self): f.store.webhooks[self["name"]] = self
+    _new = lambda: Wh(flags=types.SimpleNamespace(ignore_permissions=False, name_set=False))
+    def exists(dt, name=None):
+        return name in f.store.webhooks if dt == "Webhook" else True
+    def set_value(dt, name, field, value):
+        f.store.webhooks[name][field] = value
+        f.store.disabled.append(name)
+    f.db.exists, f.db.set_value = exists, set_value
+    f.get_doc = lambda dt, name: f.store.webhooks[name]
+    f.new_doc = lambda dt: _new()
+    f.get_meta = lambda dt: types.SimpleNamespace(is_submittable=dt in ("Leave Application", "Employee Promotion"))
     f._ = lambda s: s
     utils = types.ModuleType("frappe.utils")
     pw = types.ModuleType("frappe.utils.password")
@@ -56,6 +75,24 @@ class Setup(unittest.TestCase):
         (line,) = self.f.store.fields["Purchase Order Item"]
         self.assertEqual((line["fieldname"], line["fieldtype"], line["read_only"], line["no_copy"]), ("tf_line", "Data", 1, 0))
         self.assertEqual(line["length"], 140)
+
+    # testifield#444
+    def test_leave_and_holiday_webhooks_for_every_one_on_their_own_events_stale_ones_switched_off(self):
+        hr = importlib.import_module("testifield_bridge.hr")
+        hr.hrms_installed = lambda: True
+        hr.hr_doctypes_present = lambda: ["Leave Application", "Holiday List", "Employee Promotion"]
+        self.f.store.webhooks["TF Leave Application after_insert"] = {"name": "TF Leave Application after_insert", "enabled": 1}
+        self.setup.ensure_webhooks(url="https://tf.example/hook", secret="s")
+        w = self.f.store.webhooks
+        self.assertEqual(sorted(k for k in w if k.startswith("TF Leave Application") and w[k].get("enabled")),
+                         ["TF Leave Application on_cancel", "TF Leave Application on_submit"])
+        self.assertEqual(w["TF Leave Application after_insert"]["enabled"], 0)
+        self.assertEqual(w["TF Leave Application on_submit"]["condition"], "")
+        self.assertEqual(sorted(k for k in w if k.startswith("TF Holiday List")), ["TF Holiday List on_update"])
+        self.assertEqual(w["TF Holiday List on_update"]["condition"], "")
+        self.assertIn('"holidays": [', w["TF Holiday List on_update"]["webhook_json"])
+        self.assertEqual(w["TF Employee Promotion on_submit"]["condition"], "doc.tf_ref")
+        self.assertIn("Holiday List", hr.HR_DOCTYPES)
 
 
 if __name__ == "__main__":

@@ -92,5 +92,34 @@ class WebhookBody(unittest.TestCase):
         self.assertEqual(sorted(body["doc"]), ["approval_status", "employee", "status", "tf_user"])
 
 
+    # testifield#444 (finance-core-bridge.md, Attendance and leave, webhooks back)
+    def test_a_leave_application_body_carries_exactly_its_fields_never_the_reason(self):
+        doc = {"doctype": "Leave Application", "name": "HR-LAP-2026-00001", "modified": "m", "docstatus": 1, "tf_ref": None,
+               "employee": "HR-EMP-00001", "leave_type": "Casual leave", "from_date": "2026-12-20", "to_date": "2026-12-21",
+               "half_day": 0, "half_day_date": None, "total_leave_days": 2, "status": "Approved",
+               "description": "fever and a doctor's note", "leave_balance": 4.0, "leave_approver_name": "A Sharma",
+               "leave_approver": "a@b.c", "employee_name": "Ravi"}
+        text = ENV.from_string(body_template("on_submit", whole_doc=False, doctype="Leave Application")).render(doc=doc)
+        body = json.loads(text)
+        self.assertEqual(sorted(body["doc"]), sorted(["name", "employee", "leave_type", "from_date", "to_date", "half_day",
+                                                      "half_day_date", "total_leave_days", "status", "docstatus", "tf_ref"]))
+        for secret in ("fever", "A Sharma", "a@b.c", "Ravi", "4.0"):
+            self.assertNotIn(secret, text)
+
+    def test_a_holiday_list_body_carries_its_dates_and_weekly_offs_only(self):
+        doc = {"doctype": "Holiday List", "name": "Karnataka 2027", "modified": "m", "docstatus": 0, "tf_ref": "hr-pack:holidays:ka:2027",
+               "holiday_list_name": "Karnataka 2027", "from_date": "2027-01-01", "to_date": "2027-12-31", "weekly_off": "Sunday",
+               "total_holidays": 2, "color": "#fff",
+               "holidays": [{"holiday_date": "2027-01-26", "weekly_off": 0, "description": 'Republic "Day"'},
+                            {"holiday_date": "2027-01-03", "weekly_off": 1, "description": "Sunday"}]}
+        text = ENV.from_string(body_template("on_update", whole_doc=False, doctype="Holiday List")).render(doc=doc)
+        body = json.loads(text)
+        self.assertEqual(sorted(body["doc"]), sorted(["name", "holiday_list_name", "from_date", "to_date", "weekly_off", "tf_ref", "holidays"]))
+        self.assertEqual(body["doc"]["holidays"], [{"holiday_date": "2027-01-26", "weekly_off": 0}, {"holiday_date": "2027-01-03", "weekly_off": 1}])
+        self.assertNotIn("Republic", text)
+        empty = json.loads(ENV.from_string(body_template("on_update", whole_doc=False, doctype="Holiday List")).render(doc=dict(doc, holidays=[])))
+        self.assertEqual(empty["doc"]["holidays"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
