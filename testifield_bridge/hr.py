@@ -488,6 +488,10 @@ def payroll_based_on_attendance():
     attendance, an Absent day reaches pay only this way (Frappe HR's default, Leave, ignores Absent). Run by
     hr-setup.sh where .env says attendance is pushed; not whitelisted. Idempotent."""
     if frappe.db.get_single_value("Payroll Settings", "payroll_based_on") != "Attendance":
-        frappe.db.set_single_value("Payroll Settings", "payroll_based_on", "Attendance")
+        # through the document and its save, so Frappe's Version row records the change, who and when
+        # (testifield PR 458 review); never a raw set_single_value
+        settings = frappe.get_doc("Payroll Settings")
+        settings.payroll_based_on = "Attendance"
+        settings.save(ignore_permissions=True)
         frappe.db.commit()
     return {"payroll_based_on": frappe.db.get_single_value("Payroll Settings", "payroll_based_on")}

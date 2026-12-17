@@ -90,11 +90,18 @@ class LeaveBalance(unittest.TestCase):
         hr = importlib.import_module("testifield_bridge.hr")
         settings, commits = {"payroll_based_on": "Leave"}, []
         self.f.db.get_single_value = lambda dt, field: settings[field]
-        self.f.db.set_single_value = lambda dt, field, value: settings.__setitem__(field, value)
+        saved = []
+        class Doc(types.SimpleNamespace):
+            def save(self, ignore_permissions=False):
+                settings["payroll_based_on"] = self.payroll_based_on
+                saved.append(1)
+        self.f.get_doc = lambda dt: Doc(payroll_based_on=settings["payroll_based_on"])
+        self.f.db.set_single_value = lambda *a: self.fail("never a raw set_single_value: no change-log row")
         self.f.db.commit = lambda: commits.append(1)
         self.assertEqual(hr.payroll_based_on_attendance(), {"payroll_based_on": "Attendance"})
         self.assertEqual(hr.payroll_based_on_attendance(), {"payroll_based_on": "Attendance"})
         self.assertEqual(len(commits), 1, "a second run changes nothing")
+        self.assertEqual(len(saved), 1, "through the document's save, so a Version row records it")
 
 
 if __name__ == "__main__":
