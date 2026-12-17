@@ -19,9 +19,10 @@ def _stub():
         raise (exc or _Throw)(msg)
     f.throw = throw
     f.session = types.SimpleNamespace(user="testifield-hr@erp.internal")
-    store = types.SimpleNamespace(types={"Casual leave"}, unreadable=set(), asked=[])
+    store = types.SimpleNamespace(types={"Casual leave"}, unreadable=set(), asked=[], not_ours=set())
     f.store = store
-    f.db = types.SimpleNamespace(exists=lambda dt, name=None: name in store.types if dt == "Leave Type" else True)
+    f.db = types.SimpleNamespace(exists=lambda dt, name=None: name in store.types if dt == "Leave Type" else True,
+                                 get_value=lambda dt, name, field: None if name in store.not_ours else "emp:1")
     f.has_permission = lambda dt, ptype, doc=None, user=None: doc not in store.unreadable
     la = types.ModuleType("hrms.hr.doctype.leave_application.leave_application")
     def get_leave_balance_on(employee, leave_type, date, to_date=None, **k):
@@ -71,6 +72,13 @@ class LeaveBalance(unittest.TestCase):
         with self.assertRaises(self.f.PermissionError):
             self.ask()
 
+    # PR 458 security review: as the webhook, only an Employee Testifield made
+    def test_an_employee_testifield_did_not_make_is_refused(self):
+        self.store.not_ours.add("HR-EMP-00001")
+        with self.assertRaisesRegex(_Throw, "not an Employee Testifield made"):
+            self.ask()
+        self.assertEqual(self.store.asked, [])
+
     def test_an_unknown_leave_type_is_refused(self):
         with self.assertRaisesRegex(_Throw, "not a Leave Type"):
             self.ask(leave_type="Sabbatical")
@@ -89,6 +97,7 @@ class LeaveBalance(unittest.TestCase):
     def _payroll(self, slips=False):
         hr = importlib.import_module("testifield_bridge.hr")
         settings, commits, saved = {"payroll_based_on": "Leave", "consider_unmarked_attendance_as": "Present"}, [], []
+        self.settings = settings
         self.f.db.get_single_value = lambda dt, field: settings[field]
         class Doc(types.SimpleNamespace):
             def save(self, ignore_permissions=False):
@@ -97,7 +106,7 @@ class LeaveBalance(unittest.TestCase):
         self.f.get_doc = lambda dt: Doc(payroll_based_on=settings["payroll_based_on"])
         self.f.db.set_single_value = lambda *a: self.fail("never a raw set_single_value: no change-log row")
         self.f.db.commit = lambda: commits.append(1)
-        self.f.db.exists = lambda dt, filters=None: slips and dt == "Salary Slip" and filters == {"docstatus": 1}
+        self.f.db.exists = lambda dt, filters=None: dt in (slips or ()) and filters == {"docstatus": ["<", 2]}
         return hr, commits, saved
 
     def test_payroll_based_on_set_to_attendance_once(self):
@@ -110,14 +119,24 @@ class LeaveBalance(unittest.TestCase):
         self.assertEqual(len(saved), 1, "through the document's save, so a Version row records it")
 
     # PR 458 security review: every payroll run after it changes, so a site with pay already run waits for the flag
-    def test_a_site_with_submitted_salary_slips_keeps_its_basis_without_the_apply_flag(self):
-        hr, commits, saved = self._payroll(slips=True)
+    def test_a_site_that_has_run_or_is_running_payroll_keeps_its_basis_without_the_apply_flag(self):
+        for slips, why in ((("Salary Slip",), "salary slips exist"), (("Payroll Entry",), "a payroll entry exists")):
+            hr, commits, saved = self._payroll(slips=slips)
+            out = hr.payroll_based_on_attendance()
+            self.assertEqual((out["before"], out["changed"], out["payroll_based_on"]), ("Leave", False, "Leave"))
+            self.assertIn(why, out["held"])
+            self.assertIn("TF_PAYROLL_ON_ATTENDANCE_APPLY", out["held"])
+            self.assertEqual((commits, saved), ([], []))
+            out = hr.payroll_based_on_attendance(apply_changes=True)
+            self.assertEqual((out["changed"], out["payroll_based_on"]), (True, "Attendance"))
+
+    def test_a_site_counting_unmarked_days_absent_keeps_its_basis_without_the_apply_flag(self):
+        hr, commits, saved = self._payroll()
+        self.settings["consider_unmarked_attendance_as"] = "Absent"
         out = hr.payroll_based_on_attendance()
-        self.assertEqual((out["before"], out["changed"], out["payroll_based_on"]), ("Leave", False, "Leave"))
-        self.assertIn("TF_PAYROLL_ON_ATTENDANCE_APPLY", out["held"])
-        self.assertEqual((commits, saved), ([], []))
-        out = hr.payroll_based_on_attendance(apply_changes=True)
-        self.assertEqual((out["changed"], out["payroll_based_on"]), (True, "Attendance"))
+        self.assertEqual((out["changed"], out["unmarked_as"], out["payroll_based_on"]), (False, "Absent", "Leave"))
+        self.assertIn("unmarked days would be paid as absent", out["held"])
+        self.assertEqual(hr.payroll_based_on_attendance(apply_changes=True)["payroll_based_on"], "Attendance")
 
 if __name__ == "__main__":
     unittest.main()

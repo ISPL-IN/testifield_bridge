@@ -161,7 +161,25 @@ def ensure_hr_custom_fields(strict=False):
     create_custom_fields(fields, ignore_validate=True, update=True)
     if shared:
         frappe.log_error(title="testifield_bridge: tf_ref left not unique", message=str(shared))
+    if "Leave Application" in fields:
+        backfill_leave_employee_ref()
     return sorted(fields)
+
+
+def backfill_leave_employee_ref():
+    """A leave saved before tf_employee_ref existed has it empty, so its cancel would never reach Testifield
+    (testifield PR 458 security review). The field is the Employee's tf_ref, which Frappe fetches on save; here it
+    is filled once on the leaves of an Employee Testifield made, and only where it is empty. A derived,
+    read-only field: no leave's own data changes and its modified stays. Returns how many."""
+    made = {e.name: e.tf_ref for e in frappe.get_all("Employee", filters={"tf_ref": ["is", "set"]}, fields=["name", "tf_ref"])}
+    if not made:
+        return 0
+    n = 0
+    for la in frappe.get_all("Leave Application", filters={"employee": ["in", list(made)], "tf_employee_ref": ["is", "not set"]},
+                             fields=["name", "employee"]):
+        frappe.db.set_value("Leave Application", la.name, "tf_employee_ref", made[la.employee], update_modified=False)
+        n += 1
+    return n
 
 
 def ensure_hr_settings():
@@ -492,16 +510,23 @@ def payroll_based_on_attendance(apply_changes=False):
     attendance, an Absent day reaches pay only this way (Frappe HR's default, Leave, ignores Absent). Run by
     hr-setup.sh where .env says attendance is pushed; not whitelisted. Idempotent.
 
-    Every payroll run after it changes, so on a site that already holds a submitted Salary Slip the basis is
-    changed only with apply_changes (TF_PAYROLL_ON_ATTENDANCE_APPLY=1), as the fixtures loader holds pay rule
-    changes (testifield PR 458 security review). The old value and the unmarked-day rule are returned, so the
+    Every payroll run after it changes, so on a site that holds a Salary Slip or Payroll Entry (draft or
+    submitted), or whose unmarked days are counted Absent, the basis is changed only with apply_changes
+    (TF_PAYROLL_ON_ATTENDANCE_APPLY=1), as the fixtures loader holds pay rule changes (testifield PR 458
+    security review). The old value and the unmarked-day rule are returned, so the
     log shows what was there and how a day nobody pushed is paid."""
     before = frappe.db.get_single_value("Payroll Settings", "payroll_based_on")
     out = {"before": before, "changed": False,
            "unmarked_as": frappe.db.get_single_value("Payroll Settings", "consider_unmarked_attendance_as")}
     if before != "Attendance":
-        if not apply_changes and frappe.db.exists("Salary Slip", {"docstatus": 1}):
-            out["held"] = "submitted salary slips exist; set TF_PAYROLL_ON_ATTENDANCE_APPLY=1 to change the basis"
+        # held where pay has been or is being run (a Salary Slip or Payroll Entry, draft or submitted), and where
+        # a day nobody pushed would be paid as absent the moment the basis flips (testifield PR 458 security review)
+        held = [why for why, hit in (
+            ("salary slips exist", frappe.db.exists("Salary Slip", {"docstatus": ["<", 2]})),
+            ("a payroll entry exists", frappe.db.exists("Payroll Entry", {"docstatus": ["<", 2]})),
+            ("unmarked days would be paid as absent", out["unmarked_as"] == "Absent")) if hit]
+        if held and not apply_changes:
+            out["held"] = "; ".join(held) + "; review, then set TF_PAYROLL_ON_ATTENDANCE_APPLY=1 to change the basis"
         else:
             # through the document and its save, so Frappe's Version row records the change, who and when
             # (testifield PR 458 review); never a raw set_single_value

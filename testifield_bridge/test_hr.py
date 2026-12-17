@@ -361,6 +361,22 @@ class HrBridge(unittest.TestCase):
         self.assertEqual((f["fieldname"], f["fetch_from"], f["read_only"], f["insert_after"]),
                          ("tf_employee_ref", "employee.tf_ref", 1, "tf_user"))
 
+    def test_leaves_saved_before_the_field_get_their_employee_tf_ref_once_and_only_where_empty(self):
+        made, _logged = self._fields_stub({})
+        rows, written = {"Employee": [types.SimpleNamespace(name="HR-EMP-1", tf_ref="emp:1")],
+                         "Leave Application": [types.SimpleNamespace(name="LA-1", employee="HR-EMP-1")]}, []
+        asked = []
+        def get_all(dt, filters, fields):
+            asked.append((dt, filters))
+            return rows[dt]
+        self.frappe.get_all = get_all
+        self.frappe.db.set_value = lambda *a, **k: written.append((a, k))
+        self.assertEqual(self.hr.backfill_leave_employee_ref(), 1)
+        self.assertEqual(asked[1], ("Leave Application", {"employee": ["in", ["HR-EMP-1"]], "tf_employee_ref": ["is", "not set"]}))
+        self.assertEqual(written, [(("Leave Application", "LA-1", "tf_employee_ref", "emp:1"), {"update_modified": False})])
+        rows["Employee"] = []
+        self.assertEqual(self.hr.backfill_leave_employee_ref(), 0)
+
     def _fields_stub(self, shared_counts):
         made = {}
         cf = types.ModuleType("frappe.custom.doctype.custom_field.custom_field")
@@ -377,6 +393,7 @@ class HrBridge(unittest.TestCase):
             dt = q.split("`tab")[1].split("`")[0]
             return [[shared_counts.get(dt, (0, 0))[0 if "having" in q else 1]]]
         self.frappe.db.sql = sql
+        self.frappe.get_all = lambda *a, **k: []
         return made, logged
 
     def test_tf_ref_is_unique_where_no_records_share_one_and_nothing_is_rewritten(self):
