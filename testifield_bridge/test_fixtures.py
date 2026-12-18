@@ -11,7 +11,7 @@ class _Throw(Exception):
 
 
 NAMING = {"Leave Type": "leave_type_name", "Expense Claim Type": "expense_type", "Salary Component": "salary_component",
-          "Skill": "skill_name", "Interview Round": "round_name"}
+          "Skill": "skill_name", "Interview Round": "round_name", "Holiday List": "holiday_list_name"}
 SERIES = {"Employee Onboarding Template": "HR-EMP-ONT-", "Employee Separation Template": "HR-EMP-STP-"}
 
 
@@ -171,8 +171,9 @@ class Fixtures(unittest.TestCase):
     def test_the_fields_tf_ref_unique_and_the_two_checks(self):
         self.load()
         fs = self.store.fields
-        self.assertEqual(sorted(fs), sorted(self.m.ORDER))
-        for dt in self.m.ORDER:
+        # Holiday List's tf_ref is hr.py's (testifield#447), not made here
+        self.assertEqual(sorted(fs), sorted(dt for dt in self.m.ORDER if dt != "Holiday List"))
+        for dt in fs:
             self.assertEqual(fs[dt][0]["fieldname"], "tf_ref")
             self.assertEqual(fs[dt][0]["unique"], 1)
         self.assertEqual(fs["Leave Type"][1]["fieldname"], "tf_statutory")
@@ -312,6 +313,81 @@ class Fixtures(unittest.TestCase):
         self.f.session.user, self.f.get_roles = "hr@x", lambda: ["HR User"]
         with self.assertRaises(self.f.PermissionError):
             self.load()
+
+
+# testifield#447: a Holiday List as build.mjs makes it
+HL = {"doctype": "Holiday List", "tf_ref": "hr-pack:holidays:MH:2026", "holiday_list_name": "MH 2026",
+      "from_date": "2026-01-01", "to_date": "2026-12-31", "weekly_off": "Sunday",
+      "holidays": [{"holiday_date": "2026-01-26", "description": "Republic Day", "weekly_off": 0},
+                   {"holiday_date": "2026-01-04", "description": "Weekly off", "weekly_off": 1}]}
+
+
+@unittest.skipIf(REAL, "runs without a site")
+class HolidayLists(unittest.TestCase):
+    def setUp(self):
+        self.f, self.store = _stub()
+        sys.modules.pop("testifield_bridge.fixtures", None)
+        import testifield_bridge
+        if hasattr(testifield_bridge, "fixtures"):
+            delattr(testifield_bridge, "fixtures")
+        self.m = importlib.import_module("testifield_bridge.fixtures")
+        self.store.columns = True                       # hr.py made Holiday List's tf_ref
+
+    def load(self, fix, **k):
+        return self.m.load_fixtures(records=copy.deepcopy(fix), role_map=ROLES, earned_leave=EL, **k)
+
+    def test_made_once_by_tf_ref_named_state_and_year_with_its_rows(self):
+        out = self.load([HL])
+        self.assertEqual(out["made"], ["hr-pack:holidays:MH:2026"])
+        d = self.store.docs[("Holiday List", "MH 2026")]
+        self.assertEqual((d["tf_ref"], d["from_date"], d["to_date"], d["weekly_off"]), ("hr-pack:holidays:MH:2026", "2026-01-01", "2026-12-31", "Sunday"))
+        self.assertEqual([h["holiday_date"] for h in d["holidays"]], ["2026-01-26", "2026-01-04"])
+        out = self.load([HL])
+        self.assertEqual((out["changes"], out["unchanged"]), (0, 1), "a second load changes nothing")
+
+    def test_a_correction_or_a_desk_change_is_pending_until_applied(self):
+        self.load([HL])
+        # changed in Desk since: a holiday added by hand
+        self.store.docs[("Holiday List", "MH 2026")]["holidays"].append({"holiday_date": "2026-08-15", "description": "Independence Day", "weekly_off": 0})
+        before = copy.deepcopy(self.store.docs)
+        out = self.load([HL])
+        self.assertEqual(out["pending"], [{"tf_ref": "hr-pack:holidays:MH:2026", "fields": ["holidays"]}])
+        self.assertEqual(self.store.docs, before, "nothing written: the Desk change stands")
+        # a corrected overlay: written only with the apply flag (Ashish, 18 Dec)
+        fix = copy.deepcopy(HL)
+        fix["holidays"].append({"holiday_date": "2026-10-02", "description": "Gandhi Jayanti", "weekly_off": 0})
+        self.assertEqual(self.load([fix])["changes"], 0)
+        out = self.load([fix], apply_changes=True)
+        self.assertEqual(out["changed"], ["hr-pack:holidays:MH:2026"])
+        self.assertIn("2026-10-02", [h["holiday_date"] for h in self.store.docs[("Holiday List", "MH 2026")]["holidays"]])
+
+    def test_the_row_order_and_a_date_object_from_the_site_are_not_a_change(self):
+        import datetime
+        self.load([HL])
+        d = self.store.docs[("Holiday List", "MH 2026")]
+        d["holidays"] = [{"holiday_date": datetime.date(2026, 1, 4), "description": "Weekly off", "weekly_off": 1},
+                         {"holiday_date": datetime.date(2026, 1, 26), "description": "Republic Day", "weekly_off": 0}]
+        d["from_date"], d["to_date"] = datetime.date(2026, 1, 1), datetime.date(2026, 12, 31)
+        self.assertEqual(self.load([HL])["pending"], [])
+
+    def test_a_bad_list_is_refused_before_any_write(self):
+        for patch in ({"tf_ref": "hr-pack:holidays:mh:2026"}, {"from_date": "2026-02-01"}, {"weekly_off": "Funday"},
+                      {"holidays": [{"holiday_date": "2027-01-01", "description": "x", "weekly_off": 0}]},
+                      {"holidays": [{"holiday_date": "2026-01-26", "description": "a", "weekly_off": 0},
+                                    {"holiday_date": "2026-01-26", "description": "b", "weekly_off": 0}]},
+                      {"holidays": [{"holiday_date": "2026-01-26", "description": "", "weekly_off": 0}]},
+                      {"holidays": [{"holiday_date": "2026-01-26", "description": "x", "weekly_off": 2}]},
+                      {"holidays": [{"holiday_date": "2026-01-26", "description": "x", "weekly_off": 0, "reason": "r"}]},
+                      {"holidays": []}):
+            fix = {**copy.deepcopy(HL), **patch}
+            with self.assertRaises(_Throw, msg=str(patch)):
+                self.load([fix])
+            self.assertEqual(self.store.writes, [])
+
+    def test_a_list_of_the_same_name_made_by_hand_is_never_adopted(self):
+        self.store.docs[("Holiday List", "MH 2026")] = {"holidays": []}
+        with self.assertRaisesRegex(_Throw, "a person links it"):
+            self.load([HL])
 
 
 if __name__ == "__main__":

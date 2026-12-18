@@ -20,7 +20,8 @@ from frappe import _
 
 # load order: a record is loaded after every record it links to
 ORDER = ["Department", "Employee Grade", "Leave Type", "Expense Claim Type", "Salary Component", "Skill",
-         "Interview Type", "Employee Onboarding Template", "Employee Separation Template", "Interview Round"]
+         "Interview Type", "Employee Onboarding Template", "Employee Separation Template", "Interview Round",
+         "Holiday List"]
 
 # the fields a record of each doctype may carry (build.mjs's output), beyond doctype and tf_ref
 ALLOWED = {
@@ -34,16 +35,22 @@ ALLOWED = {
     "Employee Onboarding Template": {"title", "activities"},
     "Employee Separation Template": {"title", "activities"},
     "Interview Round": {"round_name", "interview_type", "expected_skill_set"},
+    # testifield#447: one per state and year of the company's overlay; its tf_ref field is hr.py's (HR_DOCTYPES)
+    "Holiday List": {"holiday_list_name", "from_date", "to_date", "weekly_off", "holidays"},
 }
+HOLIDAY = {"holiday_date", "description", "weekly_off"}
+WEEKDAYS = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 ACTIVITY = {"activity_name", "begin_on", "duration", "required_for_employee_creation", "description"}
 
 # what names a record: the field its name is taken from; "name" for a name set by the user (Prompt);
 # None for a series (the templates), which a label change never renames
 NAME_FROM = {"Employee Grade": "name", "Leave Type": "leave_type_name", "Expense Claim Type": "expense_type",
              "Salary Component": "salary_component", "Skill": "skill_name", "Interview Type": "name",
-             "Interview Round": "round_name", "Employee Onboarding Template": None, "Employee Separation Template": None}
+             "Interview Round": "round_name", "Employee Onboarding Template": None, "Employee Separation Template": None,
+             "Holiday List": "holiday_list_name"}
 
-TF_REF = re.compile(r"hr-pack:[a-z_]+:[a-z0-9_.]+\Z")
+TF_REF = re.compile(r"hr-pack:(?:[a-z_]+:[a-z0-9_.]+|holidays:[A-Z]{2}:\d{4})\Z")
 OWNER = re.compile(r"Owner: ([a-z_]+)\.")
 FREQUENCIES = {"Monthly", "Quarterly", "Half-Yearly", "Yearly"}
 ROUNDINGS = {"", "0.25", "0.5", "1.0"}
@@ -62,7 +69,8 @@ def ensure_fixture_fields():
     from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
     fields = {}
     for dt in ORDER:
-        if not frappe.db.exists("DocType", dt):
+        # Holiday List's tf_ref is made with the other HR doctypes' (hr.ensure_hr_custom_fields), not here
+        if dt == "Holiday List" or not frappe.db.exists("DocType", dt):
             continue
         fields[dt] = [{"fieldname": "tf_ref", "label": "Testifield ref", "fieldtype": "Data", "length": 140,
                        "read_only": 1, "unique": 1, "no_copy": 1, "in_standard_filter": 1,
@@ -116,7 +124,9 @@ def _plan(records, company, role_map, earned_leave):
         extra = set(r) - ALLOWED[dt] - {"doctype", "tf_ref"}
         if extra:
             frappe.throw(_("{0} ({1}): fields the loader does not take: {2}").format(at, ref, sorted(extra)))
-        vals = {k: _plain(v) for k, v in r.items() if k not in ("doctype", "tf_ref", "activities", "expected_skill_set")}
+        vals = {k: _plain(v) for k, v in r.items() if k not in ("doctype", "tf_ref", "activities", "expected_skill_set", "holidays")}
+        if dt == "Holiday List":
+            vals["holidays"] = _holidays(at, ref, r, vals)
         if dt in ("Employee Onboarding Template", "Employee Separation Template"):
             acts = []
             for a in r.get("activities") or []:
@@ -175,6 +185,33 @@ def _plan(records, company, role_map, earned_leave):
     return planned
 
 
+def _holidays(at, ref, r, vals):
+    """A Holiday List's rows, checked (testifield#447): ISO dates within the list's year, each date once, a plain
+    description, weekly_off 0 or 1; the list over one calendar year, its weekly off a day name."""
+    year = ref.rsplit(":", 1)[-1]
+    if vals.get("from_date") != f"{year}-01-01" or vals.get("to_date") != f"{year}-12-31":
+        frappe.throw(_("{0} ({1}): a holiday list runs over its calendar year").format(at, ref))
+    if "weekly_off" in vals and vals["weekly_off"] not in WEEKDAYS:
+        frappe.throw(_("{0} ({1}): weekly_off is a day of the week").format(at, ref))
+    rows, seen = [], set()
+    for h in r.get("holidays") or []:
+        if not isinstance(h, dict) or set(h) - HOLIDAY:
+            frappe.throw(_("{0} ({1}): a holiday row holds fields the loader does not take").format(at, ref))
+        d = h.get("holiday_date")
+        if not isinstance(d, str) or not ISO_DATE.match(d) or not d.startswith(f"{year}-") or d in seen:
+            frappe.throw(_("{0} ({1}): a holiday date outside its year, not a date, or given twice").format(at, ref))
+        seen.add(d)
+        desc = _plain(h.get("description"))
+        if not isinstance(desc, str) or not desc or len(desc) > 140:
+            frappe.throw(_("{0} ({1}): a holiday with no description").format(at, ref))
+        if h.get("weekly_off") not in (0, 1):
+            frappe.throw(_("{0} ({1}): weekly_off on a row is 0 or 1").format(at, ref))
+        rows.append({"holiday_date": d, "description": desc, "weekly_off": h["weekly_off"]})
+    if not rows:
+        frappe.throw(_("{0} ({1}): a holiday list holds at least one date").format(at, ref))
+    return rows
+
+
 def _rows(rows, keys):
     """Child rows as plain values, text compared as plain text (a Text Editor may wrap it on save)."""
     return [{k: _plain(r.get(k) if isinstance(r, dict) else getattr(r, k, None)) for k in keys} for r in rows or []]
@@ -188,6 +225,16 @@ def _same(doc, vals):
                 return False
         elif k == "expected_skill_set":
             if _rows(doc.get(k), ["skill"]) != _rows(v, ["skill"]):
+                return False
+        elif k == "holidays":
+            # compared by date, whatever order the site keeps them in; a date from the site may be a date object
+            keys = sorted(HOLIDAY)
+            norm = lambda rows: sorted(({**x, "holiday_date": str(x["holiday_date"]), "weekly_off": int(x["weekly_off"] or 0)}
+                                        for x in _rows(rows, keys)), key=lambda x: x["holiday_date"])
+            if norm(doc.get(k)) != norm(v):
+                return False
+        elif k in ("from_date", "to_date"):
+            if str(doc.get(k)) != v:
                 return False
         elif k != "name" and doc.get(k) != v:
             return False
