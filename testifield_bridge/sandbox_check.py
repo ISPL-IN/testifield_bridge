@@ -365,12 +365,20 @@ def attendance_leave_check(sandbox=0):
     return out
 
 
+class SetupFailed(Exception):
+    """A step's own setup failed: never read as the refusal the step looks for (testifield#484, PR 458 review)."""
+
+
 def _outcome(step):
-    """A step's outcome in a word: what it returned, refused (a validation), or the error's class."""
+    """A step's outcome in a word: what it returned, refused (a validation of the act under test), or the error's
+    class. A setup that failed is an error, even a validation one, so it cannot pass as a refusal."""
     try:
         r = step()
         frappe.db.commit()
         return r or "accepted"
+    except SetupFailed as e:
+        frappe.db.rollback()
+        return f"error: setup {e}"
     except frappe.ValidationError:
         frappe.db.rollback()
         return "refused"
@@ -428,7 +436,10 @@ def _leave(fx, day, status):
 
 
 def _draft_over_present(fx, made):
-    _attendance(fx["employee"], fx["day"], fx, made)
+    try:
+        _attendance(fx["employee"], fx["day"], fx, made)
+    except Exception as e:                      # the present day is setup: its refusal is not the leave's
+        raise SetupFailed(type(e).__name__) from e
     frappe.db.commit()                          # the pushed day stays; only the draft below is undone
     _leave(fx, fx["day"], "Open").insert(ignore_permissions=True)
     frappe.db.rollback()                        # a draft that went through is not kept

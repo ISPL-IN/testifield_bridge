@@ -378,11 +378,33 @@ class HolidayLists(unittest.TestCase):
                       {"holidays": [{"holiday_date": "2026-01-26", "description": "", "weekly_off": 0}]},
                       {"holidays": [{"holiday_date": "2026-01-26", "description": "x", "weekly_off": 2}]},
                       {"holidays": [{"holiday_date": "2026-01-26", "description": "x", "weekly_off": 0, "reason": "r"}]},
-                      {"holidays": []}):
+                      {"holidays": []},
+                      # testifield#484: a name in plain words, as the core's schema; a date in 0-9 digits only
+                      *({"holidays": [{"holiday_date": "2026-01-26", "description": bad, "weekly_off": 0}]}
+                        for bad in ("<b>Republic Day</b>", " Republic Day", "Republic Day ", "{{ doc.name }}", "Republic\nDay",
+                                    "Day=1", "R" * 81, "-Republic Day", None)),
+                      {"holidays": [{"holiday_date": "\u0968\u0966\u0968\u096c-\u0966\u0967-\u0968\u096c", "description": "x", "weekly_off": 0}]},
+                      {"tf_ref": "hr-pack:holidays:MH:\u0968\u0966\u0968\u096c"}):
             fix = {**copy.deepcopy(HL), **patch}
             with self.assertRaises(_Throw, msg=str(patch)):
                 self.load([fix])
             self.assertEqual(self.store.writes, [])
+
+    def test_dates_and_refs_take_0_to_9_only(self):
+        m = importlib.import_module("testifield_bridge.fixtures")
+        dev = "\u0968\u0966\u0968\u096c"     # 2026 in Devanagari digits, which a bare \\d would take
+        self.assertIsNone(m.ISO_DATE.match(f"{dev}-01-26"))
+        self.assertIsNone(m.TF_REF.match(f"hr-pack:holidays:MH:{dev}"))
+        self.assertIsNotNone(m.ISO_DATE.match("2026-01-26"))
+        self.assertIsNotNone(m.TF_REF.match("hr-pack:holidays:MH:2026"))
+
+    def test_a_holiday_name_in_plain_words_of_any_script_is_taken(self):
+        fix = copy.deepcopy(HL)
+        fix["holidays"] = [{"holiday_date": "2026-01-26", "description": "Ganesh Chaturthi (Day 1)", "weekly_off": 0},
+                           {"holiday_date": "2026-11-08", "description": "\u0926\u093f\u0935\u093e\u0932\u0940", "weekly_off": 0},
+                           {"holiday_date": "2026-03-04", "description": "Holi", "weekly_off": 0}]
+        self.load([fix])
+        self.assertNotEqual(self.store.writes, [])
 
     def test_a_list_of_the_same_name_made_by_hand_is_never_adopted(self):
         self.store.docs[("Holiday List", "MH 2026")] = {"holidays": []}

@@ -2,7 +2,7 @@ import frappe
 from frappe.utils.password import get_decrypted_password
 
 from testifield_bridge.api import TF_DOCTYPES
-from testifield_bridge.webhook_body import body_template
+from testifield_bridge.webhook_body import FINANCE_BODY_FIELDS, body_template
 
 # Submit/cancel events exist only on submittable doctypes (Frappe refuses them
 # elsewhere); Project, Warehouse and Cost Center get insert and update.
@@ -55,6 +55,28 @@ def after_migrate():
 INSERT_AFTER = {"Project": "project_name", "Warehouse": "warehouse_name", "Cost Center": "cost_center_name"}
 
 
+def _tf_ref_can_be_unique(dt):
+    """Whether dt's tf_ref can take a unique index: no two of its documents carry one tf_ref. A site where some do
+    keeps the plain index, and the error log names the doctype and the count, never a document (a person cleans it,
+    and the next migrate sets it). Documents stored with an empty tf_ref ('' not NULL) make it wait too: nothing is rewritten."""
+    if not frappe.db.has_column(dt, "tf_ref"):
+        return True     # a new field: no document carries one yet
+    clash = frappe.db.sql(f"select count(*) from (select tf_ref from `tab{dt}` where ifnull(tf_ref, '') != '' "
+                          f"group by tf_ref having count(*) > 1) d")[0][0]
+    if clash:
+        frappe.log_error(title=f"Testifield: {dt} tf_ref not unique",
+                         message=f"{dt}: {clash} tf_ref values are carried by more than one document; the unique index waits")
+        return False
+    # documents stored with an empty tf_ref share '' and would clash: the plain index stays, and nothing is rewritten
+    # (no document changes outside its controller and change log; PR 558 security reviews)
+    empty = frappe.db.sql(f"select count(*) from `tab{dt}` where tf_ref = ''")[0][0]
+    if empty > 1:
+        frappe.log_error(title=f"Testifield: {dt} tf_ref not unique",
+                         message=f"{dt}: {empty} documents carry an empty tf_ref; the unique index waits")
+        return False
+    return True
+
+
 def ensure_custom_fields():
     """tf_ref and tf_user on every doctype the posting map writes. Idempotent."""
     from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
@@ -66,6 +88,9 @@ def ensure_custom_fields():
                 "fieldname": "tf_ref", "label": "Testifield ref", "fieldtype": "Data", "length": 140,
                 "insert_after": INSERT_AFTER.get(dt, "naming_series"),
                 "read_only": 1, "allow_on_submit": 0, "in_standard_filter": 1, "search_index": 1, "no_copy": 1,
+                # one document per tf_ref, by the database (testifield#484, PR 451 review 7): a second create under
+                # the same tf_ref, two workers at once, is refused and the retry finds the first
+                "unique": 1 if _tf_ref_can_be_unique(dt) else 0,
                 "description": "Idempotency key from Testifield; the same event never makes two documents",
             },
             {
@@ -81,7 +106,22 @@ def ensure_custom_fields():
          "insert_after": "item_code", "read_only": 1, "no_copy": 0, "in_list_view": 0,
          "description": "The Testifield order line this row is"},
     ]
-    create_custom_fields(fields, ignore_validate=True, update=True)
+    try:
+        create_custom_fields(fields, ignore_validate=True, update=True)
+    except Exception as e:
+        # only a duplicate key: anything else stops the migrate as before (PR 558 security review)
+        if not frappe.db.is_unique_key_violation(e):
+            raise
+        # a duplicate that arrived between the check and the index (PR 558 security review): the migrate goes on
+        # with the plain index everywhere, logged, and the next migrate tries again
+        frappe.db.rollback()
+        frappe.log_error(title="Testifield: tf_ref unique index not set",
+                         message="the unique tf_ref index could not be set; the plain index stays until the next migrate")
+        for dt in TF_DOCTYPES:
+            for f in fields[dt]:
+                if f["fieldname"] == "tf_ref":
+                    f["unique"] = 0
+        create_custom_fields(fields, ignore_validate=True, update=True)
     frappe.db.commit()
 
 
@@ -121,7 +161,8 @@ def ensure_webhooks(url=None, secret=None):
             # The webhook renders with the document as plain data in Frappe's
             # sandbox (no doc.as_json()); every value goes in through `tojson`
             # (webhook_body), so the body is valid JSON whatever a name holds.
-            wh.webhook_json = body_template(ev, whole_doc=dt in TF_DOCTYPES, doctype=dt)
+            # an order and an invoice carry a field list, never the supplier's contacts (testifield#484)
+            wh.webhook_json = body_template(ev, whole_doc=dt in TF_DOCTYPES and dt not in FINANCE_BODY_FIELDS, doctype=dt)
             # an HR record reaches Testifield only if Testifield made it (its tf_ref): never
             # an applicant, an employee or a claim entered in Desk (a Job Applicant's name
             # is an email address)
@@ -130,7 +171,8 @@ def ensure_webhooks(url=None, secret=None):
             # (tf_employee_ref): a webhook condition sees only doc and utils (PR 297 review)
             # a leave goes only for an Employee Testifield made (its fetched tf_employee_ref), never anyone
             # else's on the site; a holiday list names no person and goes on every save (PR 458 security review)
-            wh.condition = ("" if dt in TF_DOCTYPES or dt == "Holiday List"
+            # an order or an invoice only if Testifield made it (its tf_ref): never one typed in Desk (testifield#484)
+            wh.condition = ("" if (dt in TF_DOCTYPES and dt not in FINANCE_BODY_FIELDS) or dt == "Holiday List"
                             else ('doc.get("tf_employee_ref")' if dt in WATCHED_HR_DOCTYPES or dt == "Leave Application"
                                   else "doc.tf_ref"))
             wh.set("webhook_headers", [])
@@ -157,6 +199,10 @@ def point_webhooks(url, secret):
 def make_integration_user(email="testifield@erp.internal", full_name="Testifield", regenerate=False):
     """The one user Testifield's server signs in as. Returns the API key and
     secret ONCE; keep them in the server's environment, never in a database."""
+    # an API key only, never a Desk sign-in: the guarded submit trusts that no person works as this user
+    # (PR 558 security review); a password set on it is refused, before anything changes, until a person removes it
+    if frappe.db.exists("__Auth", {"doctype": "User", "name": email, "fieldname": "password"}):
+        frappe.throw(frappe._("{0} has a password, so a person could sign in to Desk as it: remove it first").format(email))
     if frappe.db.exists("User", email):
         user = frappe.get_doc("User", email)
     else:

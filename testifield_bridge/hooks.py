@@ -20,3 +20,12 @@ after_migrate = "testifield_bridge.setup.after_migrate"
 # Job Applicants named by series, never by their email (testifield#257): an email as a
 # record's key cannot be de-named. Loaded only where Frappe HR is installed.
 override_doctype_class = {"Job Applicant": "testifield_bridge.recruitment.JobApplicant"}
+
+# testifield-hr never submits or cancels an Attendance on a day a Salary Slip covers (testifield#484): the check is
+# in the same transaction as the act. Harmless where Frappe HR is not installed (no Attendance doctype).
+doc_events = {
+    "Attendance": {
+        "before_submit": "testifield_bridge.attendance.guard",
+        "before_cancel": "testifield_bridge.attendance.guard",
+    },
+}

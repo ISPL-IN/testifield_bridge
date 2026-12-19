@@ -289,10 +289,6 @@ class OwnDocumentsOnly(unittest.TestCase):
         self.assertIn(("commit",), self.f.log)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipIf(REAL, "runs without a site")
 class AttendanceLeaveCheck(unittest.TestCase):
     """testifield#444: the four behaviours, recorded; only on a sandbox; everything it made cancelled."""
@@ -312,6 +308,7 @@ class AttendanceLeaveCheck(unittest.TestCase):
 
         def refuse(*a):
             raise V("no")
+        self.draft_over_present = self.sc._draft_over_present
         self.sc._draft_over_present = lambda fx, made: (made.append(("Attendance", "ATT-1")), refuse())[1]
         self.sc._on_leave_on_submit = lambda fx, made: (made.append(("Leave Application", "LA-1")), "made")[1]
 
@@ -356,9 +353,22 @@ class AttendanceLeaveCheck(unittest.TestCase):
         out = self.sc.attendance_leave_check(sandbox=1)
         self.assertEqual((out["leave_draft_over_present"], out["on_leave_made_on_submit"], out["ok"]), ("ACCEPTED", "error: KeyError", False))
 
+    # testifield#484 (PR 458 code review): a refused setup Attendance is no refusal of the leave
+    def test_a_failed_setup_attendance_is_an_error_never_the_leaves_refusal(self):
+        self.sc._draft_over_present = self.draft_over_present
+        self.sc._attendance = lambda emp, day, fx, made, status="Present": (_ for _ in ()).throw(self.f.ValidationError("joined later"))
+        self.sc._leave = lambda *a: self.fail("the leave is never tried when its setup failed")
+        out = self.sc.attendance_leave_check(sandbox=1)
+        self.assertEqual(out["leave_draft_over_present"], "error: setup ValidationError")
+        self.assertFalse(out["ok"])
+
     def test_the_output_names_no_person(self):
         import io, contextlib
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self.sc.attendance_leave_check(sandbox=1)
         self.assertNotIn("HR-EMP", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
