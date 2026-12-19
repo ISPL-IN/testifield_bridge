@@ -36,6 +36,8 @@ def _stub():
         return store.doc
     f.get_doc = get_doc
     f.has_permission = lambda dt, ptype, doc=None, user=None: store.may if doc is None else store.may_row
+    store.passwords = set()
+    f.db = types.SimpleNamespace(exists=lambda dt, filters=None: dt == "__Auth" and filters["name"] in store.passwords)
     f.store = store
     sys.modules["frappe"] = f
     return f, store
@@ -82,6 +84,13 @@ class SubmitUnchanged(unittest.TestCase):
         with self.assertRaisesRegex(self.m.ChangedSinceComparedError, "changed after it was compared"):
             self.ask()
         self.assertEqual(self.store.submitted, [])
+
+    # PR 558 security review: a caller a person could sign in as never submits this way
+    def test_a_caller_with_a_password_is_refused_before_the_read(self):
+        self.store.passwords.add("testifield@erp.internal")
+        with self.assertRaisesRegex(self.f.PermissionError, "has a password"):
+            self.ask()
+        self.assertEqual((self.store.locked, self.store.submitted), ([], []))
 
     def test_a_submitted_one_is_returned_a_cancelled_one_refused(self):
         self.store.doc["docstatus"] = 1

@@ -68,6 +68,11 @@ def submit_unchanged(doctype, name, tf_ref, modified):
             frappe.throw(_("{0} is required, as text").format(what))
     if not frappe.has_permission(doctype, "submit"):
         frappe.throw(_("{0} may not submit {1}").format(frappe.session.user, doctype), frappe.PermissionError)
+    # the modified_by check below trusts that no person works as the caller: a caller with a password could be one
+    # (PR 558 security review)
+    if frappe.db.exists("__Auth", {"doctype": "User", "name": frappe.session.user, "fieldname": "password"}):
+        frappe.throw(_("{0} has a password: a person could have edited its drafts, so none is submitted this way").format(frappe.session.user),
+                     frappe.PermissionError)
     doc = frappe.get_doc(doctype, name, for_update=True)
     if not frappe.has_permission(doctype, "submit", doc=doc):
         frappe.throw(_("{0} may not submit {1} {2}").format(frappe.session.user, doctype, name), frappe.PermissionError)

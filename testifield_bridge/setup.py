@@ -58,7 +58,7 @@ INSERT_AFTER = {"Project": "project_name", "Warehouse": "warehouse_name", "Cost 
 def _tf_ref_can_be_unique(dt):
     """Whether dt's tf_ref can take a unique index: no two of its documents carry one tf_ref. A site where some do
     keeps the plain index, and the error log names the doctype and the count, never a document (a person cleans it,
-    and the next migrate sets it). Desk-made documents' empty tf_ref is made NULL, which a unique index allows."""
+    and the next migrate sets it). Documents stored with an empty tf_ref ('' not NULL) make it wait too: nothing is rewritten."""
     if not frappe.db.has_column(dt, "tf_ref"):
         return True     # a new field: no document carries one yet
     clash = frappe.db.sql(f"select count(*) from (select tf_ref from `tab{dt}` where ifnull(tf_ref, '') != '' "
@@ -67,13 +67,13 @@ def _tf_ref_can_be_unique(dt):
         frappe.log_error(title=f"Testifield: {dt} tf_ref not unique",
                          message=f"{dt}: {clash} tf_ref values are carried by more than one document; the unique index waits")
         return False
-    # an empty tf_ref is no reference: made NULL, the same value, so the index allows Desk's documents; how many,
-    # logged per doctype, as this touches submitted documents outside their controller (PR 558 security review)
+    # documents stored with an empty tf_ref share '' and would clash: the plain index stays, and nothing is rewritten
+    # (no document changes outside its controller and change log; PR 558 security reviews)
     empty = frappe.db.sql(f"select count(*) from `tab{dt}` where tf_ref = ''")[0][0]
-    if empty:
-        frappe.db.sql(f"update `tab{dt}` set tf_ref = null where tf_ref = ''")
-        frappe.log_error(title=f"Testifield: {dt} empty tf_ref made NULL",
-                         message=f"{dt}: {empty} documents' empty tf_ref stored as NULL for the unique index (no value changed)")
+    if empty > 1:
+        frappe.log_error(title=f"Testifield: {dt} tf_ref not unique",
+                         message=f"{dt}: {empty} documents carry an empty tf_ref; the unique index waits")
+        return False
     return True
 
 

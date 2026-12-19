@@ -96,15 +96,25 @@ class Setup(unittest.TestCase):
     # testifield#484 (PR 451 review 7): one document per tf_ref, by the database
     def test_tf_ref_is_unique_where_no_two_documents_share_one(self):
         self.f.store.columns = {"Purchase Order", "Journal Entry"}
-        self.f.store.refs = {"Purchase Order": ["order:1:issued", "", "", None], "Journal Entry": ["je:1", "je:2"]}
+        self.f.store.refs = {"Purchase Order": ["order:1:issued", "", None, None], "Journal Entry": ["je:1", "je:2"]}
         self.setup.ensure_custom_fields()
         for dt in self.api.TF_DOCTYPES:
             (ref,) = [x for x in self.f.store.fields[dt] if x["fieldname"] == "tf_ref"]
             self.assertEqual(ref["unique"], 1, dt)
-        self.assertEqual(self.f.store.refs["Purchase Order"], ["order:1:issued", None, None, None], "a Desk order's empty tf_ref is NULL")
-        # how many, logged (PR 558 security review); none where none was empty
-        self.assertEqual(self.f.store.logs, [("Testifield: Purchase Order empty tf_ref made NULL",
-                                              "Purchase Order: 2 documents' empty tf_ref stored as NULL for the unique index (no value changed)")])
+        self.assertEqual(self.f.store.logs, [])
+        self.assertFalse([q for q in self.f.store.sql if q.startswith("update")], "nothing is rewritten")
+
+    # PR 558 security reviews: documents sharing an empty tf_ref would clash; the index waits, nothing is rewritten
+    def test_documents_sharing_an_empty_tf_ref_keep_the_plain_index_and_nothing_is_rewritten(self):
+        self.f.store.columns = {"Journal Entry"}
+        self.f.store.refs = {"Journal Entry": ["je:1", "", ""]}
+        self.setup.ensure_custom_fields()
+        (ref,) = [x for x in self.f.store.fields["Journal Entry"] if x["fieldname"] == "tf_ref"]
+        self.assertEqual(ref["unique"], 0)
+        self.assertEqual(self.f.store.logs, [("Testifield: Journal Entry tf_ref not unique",
+                                              "Journal Entry: 2 documents carry an empty tf_ref; the unique index waits")])
+        self.assertEqual(self.f.store.refs["Journal Entry"], ["je:1", "", ""])
+        self.assertFalse([q for q in self.f.store.sql if q.startswith("update")])
 
     def test_a_doctype_where_two_documents_share_a_tf_ref_keeps_the_plain_index_and_logs_the_count_only(self):
         self.f.store.columns = {"Purchase Invoice"}
