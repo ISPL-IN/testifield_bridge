@@ -10,7 +10,9 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   Receipt, Purchase Invoice, Sales Invoice, Journal Entry, Payment Entry,
   Warehouse, Cost Center and Purchase Order (0.1.29, testifield#399); `tf_ref` is
   unique on each since 0.1.33, where no two documents already share one (the
-  error log names a doctype that waits, never a document). Purchase
+  error log names a doctype that waits, never a document). To allow the index, a
+  document's empty `tf_ref` is stored as NULL, the same value, submitted ones
+  included; the error log counts them per doctype. Purchase
   Order Item carries `tf_line`, read-only and kept on amend: the Testifield
   order line a row is, so a receipt line finds its order row by id.
 - **Webhooks** on those doctypes (after insert, on submit, on cancel, on
@@ -22,7 +24,9 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   only their own field list, never the supplier's contacts or addresses.
 - **An integration user** with the least roles Testifield's posting map
   needs (`setup.make_integration_user`), whose API key and secret Testifield
-  keeps in its server environment.
+  keeps in its server environment. It has no password and no person signs in
+  to Desk as it (`submit_unchanged` trusts that its drafts are Testifield's own);
+  `make_integration_user` refuses one that has a password.
 - `api.ping` and `api.find_by_tf_ref`, whitelisted, for the test exchange.
 - `api.submit_unchanged(doctype, name, tf_ref, modified)` (0.1.33, testifield#484), POST: submits a draft
   of a doctype the posting map writes only while it carries that `tf_ref` and that modified time (the one the

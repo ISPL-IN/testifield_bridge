@@ -17,6 +17,8 @@ def _stub():
         f.store.sql.append(q)
         dt = q.split("`tab", 1)[1].split("`", 1)[0]
         refs = f.store.refs.get(dt, [])
+        if q.startswith("select") and "tf_ref = ''" in q:
+            return [[refs.count("")]]
         if q.startswith("update"):
             f.store.refs[dt] = [None if r == "" else r for r in refs]
             return []
@@ -100,7 +102,9 @@ class Setup(unittest.TestCase):
             (ref,) = [x for x in self.f.store.fields[dt] if x["fieldname"] == "tf_ref"]
             self.assertEqual(ref["unique"], 1, dt)
         self.assertEqual(self.f.store.refs["Purchase Order"], ["order:1:issued", None, None, None], "a Desk order's empty tf_ref is NULL")
-        self.assertEqual(self.f.store.logs, [])
+        # how many, logged (PR 558 security review); none where none was empty
+        self.assertEqual(self.f.store.logs, [("Testifield: Purchase Order empty tf_ref made NULL",
+                                              "Purchase Order: 2 documents' empty tf_ref stored as NULL for the unique index (no value changed)")])
 
     def test_a_doctype_where_two_documents_share_a_tf_ref_keeps_the_plain_index_and_logs_the_count_only(self):
         self.f.store.columns = {"Purchase Invoice"}
@@ -124,11 +128,34 @@ class Setup(unittest.TestCase):
             self.f.store.fields = fields
         cf.create_custom_fields = create
         self.f.db.rollback = lambda: None
+        self.f.db.is_unique_key_violation = lambda e: "Duplicate entry" in str(e)
         self.setup.ensure_custom_fields()
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(u == [1] for u in calls[0].values()))
         self.assertTrue(all(u == [0] for u in calls[1].values()))
         self.assertEqual(self.f.store.logs[-1][0], "Testifield: tf_ref unique index not set")
+
+    # PR 558 security review: the finance integration user signs in by API key only, never to Desk
+    def test_an_integration_user_with_a_password_is_refused(self):
+        class Refused(Exception):
+            pass
+        def throw(msg, exc=None):
+            raise Refused(msg)
+        self.f.throw = throw
+        self.f.db.exists = lambda dt, name=None: dt in ("User", "__Auth")
+        self.f.get_doc = lambda dt, name: self.fail("nothing is changed on a user a person can sign in as")
+        with self.assertRaisesRegex(Refused, "has a password"):
+            self.setup.make_integration_user()
+
+    def test_any_other_failure_setting_the_fields_stops_the_migrate(self):
+        cf = sys.modules["frappe.custom.doctype.custom_field.custom_field"]
+        def create(fields, ignore_validate=False, update=False):
+            raise RuntimeError("Lock wait timeout exceeded")
+        cf.create_custom_fields = create
+        self.f.db.rollback = lambda: None
+        self.f.db.is_unique_key_violation = lambda e: "Duplicate entry" in str(e)
+        with self.assertRaisesRegex(RuntimeError, "Lock wait"):
+            self.setup.ensure_custom_fields()
 
     # testifield#484 (PR 451 reviews): an order or an invoice reaches Testifield only if Testifield made it, as a field list
     def test_order_and_invoice_webhooks_carry_a_tf_ref_condition_and_a_field_list(self):

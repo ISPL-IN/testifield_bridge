@@ -67,7 +67,13 @@ def _tf_ref_can_be_unique(dt):
         frappe.log_error(title=f"Testifield: {dt} tf_ref not unique",
                          message=f"{dt}: {clash} tf_ref values are carried by more than one document; the unique index waits")
         return False
-    frappe.db.sql(f"update `tab{dt}` set tf_ref = null where tf_ref = ''")
+    # an empty tf_ref is no reference: made NULL, the same value, so the index allows Desk's documents; how many,
+    # logged per doctype, as this touches submitted documents outside their controller (PR 558 security review)
+    empty = frappe.db.sql(f"select count(*) from `tab{dt}` where tf_ref = ''")[0][0]
+    if empty:
+        frappe.db.sql(f"update `tab{dt}` set tf_ref = null where tf_ref = ''")
+        frappe.log_error(title=f"Testifield: {dt} empty tf_ref made NULL",
+                         message=f"{dt}: {empty} documents' empty tf_ref stored as NULL for the unique index (no value changed)")
     return True
 
 
@@ -102,7 +108,10 @@ def ensure_custom_fields():
     ]
     try:
         create_custom_fields(fields, ignore_validate=True, update=True)
-    except Exception:
+    except Exception as e:
+        # only a duplicate key: anything else stops the migrate as before (PR 558 security review)
+        if not frappe.db.is_unique_key_violation(e):
+            raise
         # a duplicate that arrived between the check and the index (PR 558 security review): the migrate goes on
         # with the plain index everywhere, logged, and the next migrate tries again
         frappe.db.rollback()
@@ -190,6 +199,10 @@ def point_webhooks(url, secret):
 def make_integration_user(email="testifield@erp.internal", full_name="Testifield", regenerate=False):
     """The one user Testifield's server signs in as. Returns the API key and
     secret ONCE; keep them in the server's environment, never in a database."""
+    # an API key only, never a Desk sign-in: the guarded submit trusts that no person works as this user
+    # (PR 558 security review); a password set on it is refused, before anything changes, until a person removes it
+    if frappe.db.exists("__Auth", {"doctype": "User", "name": email, "fieldname": "password"}):
+        frappe.throw(frappe._("{0} has a password, so a person could sign in to Desk as it: remove it first").format(email))
     if frappe.db.exists("User", email):
         user = frappe.get_doc("User", email)
     else:
