@@ -21,7 +21,7 @@ def _stub():
         raise (exc or _Throw)(msg)
     f.throw = throw
     f.session = types.SimpleNamespace(user="testifield@erp.internal")
-    store = types.SimpleNamespace(may=True, may_row=True, submitted=[], locked=[])
+    store = types.SimpleNamespace(may=True, may_row=True, submitted=[], cancelled=[], locked=[])
 
     class Doc(dict):
         def get(self, k, d=None): return dict.get(self, k, d)
@@ -29,6 +29,9 @@ def _stub():
         def submit(self):
             store.submitted.append(self["name"])
             self["docstatus"] = 1
+        def cancel(self):
+            store.cancelled.append(self["name"])
+            self["docstatus"] = 2
     store.doc = Doc(name="PUR-ORD-0001", tf_ref="order:7:issued", docstatus=0, modified="2026-12-19 10:00:00.123456",
                     modified_by="testifield@erp.internal")
     def get_doc(dt, name, for_update=False):
@@ -121,6 +124,56 @@ class SubmitUnchanged(unittest.TestCase):
             with self.assertRaises(_Throw, msg=str(k)):
                 self.ask(**k)
         self.assertEqual(self.store.locked, [])
+
+
+
+@unittest.skipIf(REAL, "runs without a site")
+class CancelUnchanged(unittest.TestCase):
+    """testifield#564 (PR 558 review): a cancel only of the document as the adapter read it."""
+    def setUp(self):
+        self.f, self.store = _stub()
+        import testifield_bridge
+        for m in ("api", "hr"):
+            sys.modules.pop("testifield_bridge." + m, None)
+            if hasattr(testifield_bridge, m):
+                delattr(testifield_bridge, m)
+        self.m = importlib.import_module("testifield_bridge.api")
+        self.store.doc["docstatus"] = 1
+
+    def ask(self, **k):
+        a = dict(doctype="Purchase Receipt", name="PUR-ORD-0001", tf_ref="order:7:issued", modified="2026-12-19 10:00:00.123456")
+        a.update(k)
+        return self.m.cancel_unchanged(**a)
+
+    def test_the_document_as_read_is_cancelled_under_a_lock(self):
+        self.assertEqual(self.ask(), {"name": "PUR-ORD-0001", "docstatus": 2, "existing": False})
+        self.assertEqual((self.store.cancelled, self.store.locked), (["PUR-ORD-0001"], [True]))
+
+    def test_one_changed_since_it_was_read_is_refused_for_a_person(self):
+        with self.assertRaisesRegex(self.m.ChangedSinceComparedError, "changed after it was read"):
+            self.ask(modified="2026-12-19 11:00:00.000001")
+        self.assertEqual(self.store.cancelled, [])
+
+    def test_a_cancelled_one_is_returned_a_draft_refused(self):
+        self.store.doc["docstatus"] = 2
+        self.assertEqual(self.ask(modified="any"), {"name": "PUR-ORD-0001", "docstatus": 2, "existing": True})
+        self.store.doc["docstatus"] = 0
+        with self.assertRaisesRegex(_Throw, "nothing to cancel"):
+            self.ask()
+        self.assertEqual(self.store.cancelled, [])
+
+    def test_the_same_guards_as_a_submit(self):
+        for k in (dict(doctype="Attendance"), dict(tf_ref="other"), dict(name=["x"]), dict(modified="")):
+            with self.assertRaises(_Throw, msg=str(k)):
+                self.ask(**k)
+        self.store.may = False
+        with self.assertRaises(self.f.PermissionError):
+            self.ask()
+        self.store.may = True
+        self.store.passwords.add("testifield@erp.internal")
+        with self.assertRaisesRegex(self.f.PermissionError, "has a password"):
+            self.ask()
+        self.assertEqual(self.store.cancelled, [])
 
 
 if __name__ == "__main__":

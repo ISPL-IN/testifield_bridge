@@ -19,8 +19,12 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   the shared secret (`X-Frappe-Webhook-Signature`, base64 HMAC-SHA256). The
   URL and the secret are set at install by `setup.point_webhooks`, never
   kept in the fixtures. Purchase Order and Purchase Invoice (0.1.33,
-  testifield#484) send only for a document Testifield made (`doc.tf_ref`), and
-  only their own field list, never the supplier's contacts or addresses.
+  testifield#484), and Sales Invoice, Payment Entry, Stock Entry and Purchase
+  Receipt (0.1.34, testifield#564), send only for a document Testifield made
+  (`doc.tf_ref`), and only their own field list, never a party's contacts or
+  addresses or an item row. Journal Entry sends its whole document for every
+  journal, Desk's included, as Testifield raises a journal made outside it;
+  Project, Warehouse and Cost Center carry no party.
 - **An integration user** with the least roles Testifield's posting map
   needs (`setup.make_integration_user`), whose API key and secret Testifield
   keeps in its server environment. It has no password and no person signs in
@@ -33,6 +37,10 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   adapter read before comparing), with the row locked from the read to the submit and under the caller's own
   submit permission. A submitted one is returned as it is; a cancelled or edited one is refused
   (`ChangedSinceComparedError`, a validation, for a person).
+- `api.cancel_unchanged(doctype, name, tf_ref, modified)` (0.1.34, testifield#564), POST: the same guards for a
+  cancel. It cancels a submitted document only while it carries that `tf_ref` and the modified time the adapter
+  read just before; anything that moved it since is refused for a person. A cancelled one is returned; a draft is
+  refused.
 - `setup.make_sandbox_fixtures` for a sandbox: a company, a supplier, an
   item, a warehouse, a cost centre.
 
