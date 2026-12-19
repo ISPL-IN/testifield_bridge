@@ -29,7 +29,8 @@ def _stub():
         def submit(self):
             store.submitted.append(self["name"])
             self["docstatus"] = 1
-    store.doc = Doc(name="PUR-ORD-0001", tf_ref="order:7:issued", docstatus=0, modified="2026-12-19 10:00:00.123456")
+    store.doc = Doc(name="PUR-ORD-0001", tf_ref="order:7:issued", docstatus=0, modified="2026-12-19 10:00:00.123456",
+                    modified_by="testifield@erp.internal")
     def get_doc(dt, name, for_update=False):
         store.locked.append(for_update)
         return store.doc
@@ -72,6 +73,14 @@ class SubmitUnchanged(unittest.TestCase):
         with self.assertRaisesRegex(self.m.ChangedSinceComparedError, "changed after it was compared"):
             self.ask(modified="2026-12-19 09:59:59.000001")
         self.assertTrue(issubclass(self.m.ChangedSinceComparedError, self.f.ValidationError), "a 417 refusal")
+        self.assertEqual(self.store.submitted, [])
+
+    # PR 558 security review: a draft an earlier attempt made and a person then edited is never submitted, whatever
+    # modified time a retry read
+    def test_a_draft_last_changed_by_anyone_else_is_refused_even_at_the_modified_read(self):
+        self.store.doc["modified_by"] = "accounts.user@example.com"
+        with self.assertRaisesRegex(self.m.ChangedSinceComparedError, "changed after it was compared"):
+            self.ask()
         self.assertEqual(self.store.submitted, [])
 
     def test_a_submitted_one_is_returned_a_cancelled_one_refused(self):

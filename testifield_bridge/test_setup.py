@@ -113,6 +113,23 @@ class Setup(unittest.TestCase):
                                               "Purchase Invoice: 1 tf_ref values are carried by more than one document; the unique index waits")])
         self.assertEqual(self.f.store.refs["Purchase Invoice"], ["pi:7", "pi:7", ""], "nothing changed where the index waits")
 
+    # PR 558 security review: a duplicate arriving between the check and the index never stops the migrate
+    def test_an_index_that_fails_to_set_leaves_the_plain_index_and_the_migrate_goes_on(self):
+        calls = []
+        cf = sys.modules["frappe.custom.doctype.custom_field.custom_field"]
+        def create(fields, ignore_validate=False, update=False):
+            calls.append({dt: [x["unique"] for x in fs if x["fieldname"] == "tf_ref"] for dt, fs in fields.items() if dt in self.api.TF_DOCTYPES})
+            if len(calls) == 1:
+                raise RuntimeError("Duplicate entry for key tf_ref")
+            self.f.store.fields = fields
+        cf.create_custom_fields = create
+        self.f.db.rollback = lambda: None
+        self.setup.ensure_custom_fields()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(u == [1] for u in calls[0].values()))
+        self.assertTrue(all(u == [0] for u in calls[1].values()))
+        self.assertEqual(self.f.store.logs[-1][0], "Testifield: tf_ref unique index not set")
+
     # testifield#484 (PR 451 reviews): an order or an invoice reaches Testifield only if Testifield made it, as a field list
     def test_order_and_invoice_webhooks_carry_a_tf_ref_condition_and_a_field_list(self):
         hr = importlib.import_module("testifield_bridge.hr")

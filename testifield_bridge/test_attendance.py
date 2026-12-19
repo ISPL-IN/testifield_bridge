@@ -118,6 +118,12 @@ class Guard(unittest.TestCase):
                 self.m.guard(self.doc, event)
         self.assertTrue(issubclass(self.m.PaidPeriodError, self.f.ValidationError), "a 417 refusal, held for a person")
 
+    def test_no_day_or_no_employee_is_refused_never_read_as_no_slip(self):
+        for missing in ("attendance_date", "employee"):
+            doc = types.SimpleNamespace(name="HR-ATT-0002", get=lambda k, m=missing: None if k == m else {"employee": "HR-EMP-00001", "attendance_date": "2026-12-10"}.get(k))
+            with self.assertRaisesRegex(self.m.PaidPeriodError, "no employee or date", msg=missing):
+                self.m.guard(doc, "before_submit")
+
     def test_an_uncovered_day_passes(self):
         self.store.slips = [("HR-EMP-00001", "2026-11-01", "2026-11-30", 1), ("HR-EMP-00001", "2026-12-01", "2026-12-31", 2)]
         self.m.guard(self.doc, "before_submit")

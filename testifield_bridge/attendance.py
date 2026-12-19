@@ -43,8 +43,11 @@ def guard(doc, method=None):
     """doc_events on Attendance, before_submit and before_cancel: testifield-hr never changes a paid day."""
     if frappe.session.user != hr.HR_USER:
         return
-    day = str(doc.get("attendance_date") or "")
-    slip = _slip(doc.get("employee"), day, day) if day else None
+    day, employee = str(doc.get("attendance_date") or ""), doc.get("employee")
+    # no day or no employee is never read as "no slip" (PR 558 security review)
+    if not day or not employee:
+        frappe.throw(_("Attendance {0}: no employee or date to check against pay").format(doc.name), PaidPeriodError)
+    slip = _slip(employee, day, day)
     if slip:
         frappe.throw(_("Attendance {0}: Salary Slip {1} covers {2}; a person corrects a paid day").format(doc.name, slip, day),
                      PaidPeriodError)

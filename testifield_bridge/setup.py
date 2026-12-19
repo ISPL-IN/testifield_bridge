@@ -100,7 +100,19 @@ def ensure_custom_fields():
          "insert_after": "item_code", "read_only": 1, "no_copy": 0, "in_list_view": 0,
          "description": "The Testifield order line this row is"},
     ]
-    create_custom_fields(fields, ignore_validate=True, update=True)
+    try:
+        create_custom_fields(fields, ignore_validate=True, update=True)
+    except Exception:
+        # a duplicate that arrived between the check and the index (PR 558 security review): the migrate goes on
+        # with the plain index everywhere, logged, and the next migrate tries again
+        frappe.db.rollback()
+        frappe.log_error(title="Testifield: tf_ref unique index not set",
+                         message="the unique tf_ref index could not be set; the plain index stays until the next migrate")
+        for dt in TF_DOCTYPES:
+            for f in fields[dt]:
+                if f["fieldname"] == "tf_ref":
+                    f["unique"] = 0
+        create_custom_fields(fields, ignore_validate=True, update=True)
     frappe.db.commit()
 
 

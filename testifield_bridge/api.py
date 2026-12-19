@@ -57,8 +57,8 @@ class ChangedSinceComparedError(frappe.ValidationError):
 @frappe.whitelist(methods=["POST"])
 def submit_unchanged(doctype, name, tf_ref, modified):
     """Submit the named draft only while it is still the one the adapter compared (testifield#484, PR 451 reviews):
-    it carries tf_ref and its modified time is the one the adapter read before comparing ("2026-12-19
-    10:00:00.123456", as str(datetime)). The row is locked from this read to the submit, so a Desk edit cannot slip
+    it carries tf_ref, its modified time is the one the adapter read before comparing ("2026-12-19
+    10:00:00.123456", as str(datetime)), and the caller was the last to change it. The row is locked from this read to the submit, so a Desk edit cannot slip
     between them. The caller's own permissions submit it (no flag skips them). A submitted one is returned as it is;
     a cancelled one is refused."""
     if doctype not in TF_DOCTYPES:
@@ -77,7 +77,9 @@ def submit_unchanged(doctype, name, tf_ref, modified):
         return {"name": doc.name, "docstatus": 1, "existing": True}
     if doc.docstatus == 2:
         frappe.throw(_("{0} {1} is cancelled").format(doctype, name))
-    if str(doc.get("modified")) != modified:
+    # the draft as compared, and last changed by the caller itself: a draft an earlier attempt made and a person then
+    # edited in Desk is never submitted as the posting, whatever modified time a retry read (PR 558 security review)
+    if str(doc.get("modified")) != modified or doc.get("modified_by") != frappe.session.user:
         frappe.throw(_("{0} {1} was changed after it was compared: a person must look at it").format(doctype, name),
                      ChangedSinceComparedError)
     doc.submit()
