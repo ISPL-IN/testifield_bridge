@@ -48,3 +48,37 @@ def find_by_tf_ref(doctype, tf_ref):
         frappe.throw(_("{0} may not read {1}").format(frappe.session.user, doctype), frappe.PermissionError)
     rows = frappe.get_list(doctype, filters={"tf_ref": tf_ref}, fields=["name", "docstatus", "modified"], limit=1)
     return rows[0] if rows else None
+
+
+class ChangedSinceComparedError(frappe.ValidationError):
+    """A draft edited after the adapter compared it: a person looks, nothing is submitted."""
+
+
+@frappe.whitelist(methods=["POST"])
+def submit_unchanged(doctype, name, tf_ref, modified):
+    """Submit the named draft only while it is still the one the adapter compared (testifield#484, PR 451 reviews):
+    it carries tf_ref and its modified time is the one the adapter read before comparing ("2026-12-19
+    10:00:00.123456", as str(datetime)). The row is locked from this read to the submit, so a Desk edit cannot slip
+    between them. The caller's own permissions submit it (no flag skips them). A submitted one is returned as it is;
+    a cancelled one is refused."""
+    if doctype not in TF_DOCTYPES:
+        frappe.throw(_("{0} is not a doctype Testifield posts to").format(doctype))
+    for value, what in ((name, "name"), (tf_ref, "tf_ref"), (modified, "modified")):
+        if not isinstance(value, str) or not value.strip():
+            frappe.throw(_("{0} is required, as text").format(what))
+    if not frappe.has_permission(doctype, "submit"):
+        frappe.throw(_("{0} may not submit {1}").format(frappe.session.user, doctype), frappe.PermissionError)
+    doc = frappe.get_doc(doctype, name, for_update=True)
+    if not frappe.has_permission(doctype, "submit", doc=doc):
+        frappe.throw(_("{0} may not submit {1} {2}").format(frappe.session.user, doctype, name), frappe.PermissionError)
+    if doc.get("tf_ref") != tf_ref:
+        frappe.throw(_("{0} {1} does not carry tf_ref {2}").format(doctype, name, tf_ref))
+    if doc.docstatus == 1:
+        return {"name": doc.name, "docstatus": 1, "existing": True}
+    if doc.docstatus == 2:
+        frappe.throw(_("{0} {1} is cancelled").format(doctype, name))
+    if str(doc.get("modified")) != modified:
+        frappe.throw(_("{0} {1} was changed after it was compared: a person must look at it").format(doctype, name),
+                     ChangedSinceComparedError)
+    doc.submit()
+    return {"name": doc.name, "docstatus": doc.docstatus, "existing": False}

@@ -8,18 +8,27 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   document it creates, indexed, shown in the standard filter) and `tf_user`
   (who in Testifield caused the posting) on Project, Stock Entry, Purchase
   Receipt, Purchase Invoice, Sales Invoice, Journal Entry, Payment Entry,
-  Warehouse, Cost Center and Purchase Order (0.1.29, testifield#399). Purchase
+  Warehouse, Cost Center and Purchase Order (0.1.29, testifield#399); `tf_ref` is
+  unique on each since 0.1.33, where no two documents already share one (the
+  error log names a doctype that waits, never a document). Purchase
   Order Item carries `tf_line`, read-only and kept on amend: the Testifield
   order line a row is, so a receipt line finds its order row by id.
 - **Webhooks** on those doctypes (after insert, on submit, on cancel, on
   update after submit), posting a JSON body to Testifield and signing it with
   the shared secret (`X-Frappe-Webhook-Signature`, base64 HMAC-SHA256). The
   URL and the secret are set at install by `setup.point_webhooks`, never
-  kept in the fixtures.
+  kept in the fixtures. Purchase Order and Purchase Invoice (0.1.33,
+  testifield#484) send only for a document Testifield made (`doc.tf_ref`), and
+  only their own field list, never the supplier's contacts or addresses.
 - **An integration user** with the least roles Testifield's posting map
   needs (`setup.make_integration_user`), whose API key and secret Testifield
   keeps in its server environment.
 - `api.ping` and `api.find_by_tf_ref`, whitelisted, for the test exchange.
+- `api.submit_unchanged(doctype, name, tf_ref, modified)` (0.1.33, testifield#484), POST: submits a draft
+  of a doctype the posting map writes only while it carries that `tf_ref` and that modified time (the one the
+  adapter read before comparing), with the row locked from the read to the submit and under the caller's own
+  submit permission. A submitted one is returned as it is; a cancelled or edited one is refused
+  (`ChangedSinceComparedError`, a validation, for a person).
 - `setup.make_sandbox_fixtures` for a sandbox: a company, a supplier, an
   item, a warehouse, a cost centre.
 
@@ -110,6 +119,8 @@ On a site with Frappe HR (testifield#444; Testifield's spec `finance-core-bridge
   - a Holiday List on save, carrying its name, dates, weekly_off and tf_ref, with each holiday as its date and weekly_off only.
   - An event an earlier release sent on is switched off, never deleted.
 - **`leave.leave_balance(employee, leave_type, from_date, to_date)`**, POST, `testifield-hr` only: the balance Frappe HR's `get_leave_balance_on` gives, as one number. It refuses an Employee `testifield-hr` may not read, an unknown Leave Type, or a date not in ISO form.
+- **`attendance.paid_slip(employee, from_date, to_date)`** (0.1.33, testifield#484), POST, `testifield-hr` only: the name of a Salary Slip of the Employee, draft or submitted, whose period meets the dates, or null. Read from the database, so `testifield-hr` needs no read of Salary Slip; refused for an Employee it may not read or Testifield did not make.
+- **An Attendance guard** (0.1.33): `testifield-hr` never submits or cancels an Attendance on a day such a slip covers (`PaidPeriodError`, a validation, for a person); the check is in the same transaction as the act. A person in Desk is not held.
 - **`hr.payroll_based_on_attendance()`** sets Payroll Settings to pay on Attendance, where attendance is pushed (`hr-setup.sh`).
 - **`sandbox_check.attendance_leave_check`**, sandbox only, records on this site's hrms:
   - payroll_based_on;

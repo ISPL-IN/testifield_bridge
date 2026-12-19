@@ -40,7 +40,7 @@ ALLOWED = {
 }
 HOLIDAY = {"holiday_date", "description", "weekly_off"}
 WEEKDAYS = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
-ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z", re.ASCII)   # \d is 0-9 only, never another script's digits
 ACTIVITY = {"activity_name", "begin_on", "duration", "required_for_employee_creation", "description"}
 
 # what names a record: the field its name is taken from; "name" for a name set by the user (Prompt);
@@ -50,7 +50,7 @@ NAME_FROM = {"Employee Grade": "name", "Leave Type": "leave_type_name", "Expense
              "Interview Round": "round_name", "Employee Onboarding Template": None, "Employee Separation Template": None,
              "Holiday List": "holiday_list_name"}
 
-TF_REF = re.compile(r"hr-pack:(?:[a-z_]+:[a-z0-9_.]+|holidays:[A-Z]{2}:\d{4})\Z")
+TF_REF = re.compile(r"hr-pack:(?:[a-z_]+:[a-z0-9_.]+|holidays:[A-Z]{2}:\d{4})\Z", re.ASCII)
 OWNER = re.compile(r"Owner: ([a-z_]+)\.")
 FREQUENCIES = {"Monthly", "Quarterly", "Half-Yearly", "Yearly"}
 ROUNDINGS = {"", "0.25", "0.5", "1.0"}
@@ -185,6 +185,26 @@ def _plan(records, company, role_map, earned_leave):
     return planned
 
 
+NAME_INNER = set(" .,'\u2019&()/-")
+NAME_LAST = set(".)'\u2019")
+
+
+def _plain_name(v):
+    """A holiday's name in plain words, as the core's hr pack schema has it (PLAIN_NAME, testifield#447): 1 to 80
+    characters, a letter or digit first, then letters, marks, digits, spaces and . , ' & ( ) / -, ending in a letter,
+    mark, digit, . ) or an apostrophe. No markup, template or control character gets as far as Desk."""
+    import unicodedata
+    if not isinstance(v, str) or not 1 <= len(v) <= 80:
+        return False
+    word = lambda c: unicodedata.category(c)[0] in "LN"
+    mark = lambda c: unicodedata.category(c)[0] == "M"
+    if not word(v[0]):
+        return False
+    if len(v) > 1 and not (word(v[-1]) or mark(v[-1]) or v[-1] in NAME_LAST):
+        return False
+    return all(word(c) or mark(c) or c in NAME_INNER for c in v[1:])
+
+
 def _holidays(at, ref, r, vals):
     """A Holiday List's rows, checked (testifield#447): ISO dates within the list's year, each date once, a plain
     description, weekly_off 0 or 1; the list over one calendar year, its weekly off a day name."""
@@ -201,9 +221,10 @@ def _holidays(at, ref, r, vals):
         if not isinstance(d, str) or not ISO_DATE.match(d) or not d.startswith(f"{year}-") or d in seen:
             frappe.throw(_("{0} ({1}): a holiday date outside its year, not a date, or given twice").format(at, ref))
         seen.add(d)
-        desc = _plain(h.get("description"))
-        if not isinstance(desc, str) or not desc or len(desc) > 140:
-            frappe.throw(_("{0} ({1}): a holiday with no description").format(at, ref))
+        desc = h.get("description")
+        if not _plain_name(desc):
+            frappe.throw(_("{0} ({1}): a holiday's name is plain words (letters, digits, spaces and . , ' & ( ) / -, "
+                           "no space at either end), at most 80").format(at, ref))
         if h.get("weekly_off") not in (0, 1):
             frappe.throw(_("{0} ({1}): weekly_off on a row is 0 or 1").format(at, ref))
         rows.append({"holiday_date": d, "description": desc, "weekly_off": h["weekly_off"]})

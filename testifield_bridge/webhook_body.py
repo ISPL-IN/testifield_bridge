@@ -29,6 +29,16 @@ HR_BODY_FIELDS = {
     "Holiday List": ("name", "holiday_list_name", "from_date", "to_date", "weekly_off", "tf_ref"),
 }
 
+# Two finance doctypes send their own list too, and only for a document Testifield made (its tf_ref; testifield#484,
+# PR 451 reviews): an order or an invoice typed in Desk never reaches Testifield, and neither do the supplier's
+# contact fields (contact_display, contact_mobile, contact_email, addresses) of any
+FINANCE_BODY_FIELDS = {
+    "Purchase Order": ("name", "supplier", "project", "company", "transaction_date", "schedule_date", "grand_total",
+                       "currency", "status", "per_received", "per_billed", "docstatus", "tf_ref", "tf_user"),
+    "Purchase Invoice": ("name", "supplier", "project", "company", "posting_date", "bill_no", "grand_total",
+                         "outstanding_amount", "currency", "status", "docstatus", "tf_ref", "tf_user"),
+}
+
 # a doctype's child rows the body carries, and the fields of each: only these
 HR_BODY_ROWS = {"Holiday List": ("holidays", ("holiday_date", "weekly_off"))}
 
@@ -43,7 +53,7 @@ def body_template(event, whole_doc=True, doctype=None):
     if whole_doc:
         parts.append('"doc": {{ doc | tojson }}')
     else:
-        fields = HR_BODY_FIELDS.get(doctype, DECISION_FIELDS)
+        fields = HR_BODY_FIELDS.get(doctype) or FINANCE_BODY_FIELDS.get(doctype) or DECISION_FIELDS
         inner = ", ".join(f'"{f}": {{{{ doc.{f} | default(none) | tojson }}}}' for f in fields)
         if doctype in HR_BODY_ROWS:
             table, row_fields = HR_BODY_ROWS[doctype]

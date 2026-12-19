@@ -121,5 +121,23 @@ class WebhookBody(unittest.TestCase):
         self.assertEqual(empty["doc"]["holidays"], [])
 
 
+    # testifield#484 (PR 451 reviews): an order's body is a field list, never the supplier's contacts or addresses
+    def test_a_purchase_order_body_carries_its_fields_never_the_suppliers_contacts(self):
+        doc = {"doctype": "Purchase Order", "name": "PUR-ORD-2026-00001", "modified": "m", "docstatus": 1, "tf_ref": "order:7:issued",
+               "tf_user": "person:3", "supplier": "Test Supplier Ltd", "project": "P-01", "company": "ISPL",
+               "transaction_date": "2026-12-19", "schedule_date": "2026-12-26", "grand_total": 1180.0, "currency": "INR",
+               "status": "To Receive and Bill", "per_received": 0, "per_billed": 0,
+               "contact_display": "Asha Rao", "contact_mobile": "98765 43210", "contact_email": "asha@test.example",
+               "address_display": "12 Test Road", "items": [{"item_code": "CABLE", "rate": 1000}]}
+        text = ENV.from_string(body_template("on_submit", whole_doc=False, doctype="Purchase Order")).render(doc=doc)
+        body = json.loads(text)
+        self.assertEqual(body["doc"]["grand_total"], 1180.0)
+        self.assertEqual(body["tf_ref"], "order:7:issued")
+        for secret in ("Asha", "98765", "asha@", "Test Road", "CABLE"):
+            self.assertNotIn(secret, text)
+        inv = json.loads(ENV.from_string(body_template("on_submit", whole_doc=False, doctype="Purchase Invoice")).render(doc=dict(doc, doctype="Purchase Invoice", bill_no="B-9", outstanding_amount=1180.0)))
+        self.assertEqual(inv["doc"]["bill_no"], "B-9")
+        self.assertNotIn("contact_display", inv["doc"])
+
 if __name__ == "__main__":
     unittest.main()

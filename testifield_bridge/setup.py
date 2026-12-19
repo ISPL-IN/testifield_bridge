@@ -2,7 +2,7 @@ import frappe
 from frappe.utils.password import get_decrypted_password
 
 from testifield_bridge.api import TF_DOCTYPES
-from testifield_bridge.webhook_body import body_template
+from testifield_bridge.webhook_body import FINANCE_BODY_FIELDS, body_template
 
 # Submit/cancel events exist only on submittable doctypes (Frappe refuses them
 # elsewhere); Project, Warehouse and Cost Center get insert and update.
@@ -55,6 +55,22 @@ def after_migrate():
 INSERT_AFTER = {"Project": "project_name", "Warehouse": "warehouse_name", "Cost Center": "cost_center_name"}
 
 
+def _tf_ref_can_be_unique(dt):
+    """Whether dt's tf_ref can take a unique index: no two of its documents carry one tf_ref. A site where some do
+    keeps the plain index, and the error log names the doctype and the count, never a document (a person cleans it,
+    and the next migrate sets it). Desk-made documents' empty tf_ref is made NULL, which a unique index allows."""
+    if not frappe.db.has_column(dt, "tf_ref"):
+        return True     # a new field: no document carries one yet
+    clash = frappe.db.sql(f"select count(*) from (select tf_ref from `tab{dt}` where ifnull(tf_ref, '') != '' "
+                          f"group by tf_ref having count(*) > 1) d")[0][0]
+    if clash:
+        frappe.log_error(title=f"Testifield: {dt} tf_ref not unique",
+                         message=f"{dt}: {clash} tf_ref values are carried by more than one document; the unique index waits")
+        return False
+    frappe.db.sql(f"update `tab{dt}` set tf_ref = null where tf_ref = ''")
+    return True
+
+
 def ensure_custom_fields():
     """tf_ref and tf_user on every doctype the posting map writes. Idempotent."""
     from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
@@ -66,6 +82,9 @@ def ensure_custom_fields():
                 "fieldname": "tf_ref", "label": "Testifield ref", "fieldtype": "Data", "length": 140,
                 "insert_after": INSERT_AFTER.get(dt, "naming_series"),
                 "read_only": 1, "allow_on_submit": 0, "in_standard_filter": 1, "search_index": 1, "no_copy": 1,
+                # one document per tf_ref, by the database (testifield#484, PR 451 review 7): a second create under
+                # the same tf_ref, two workers at once, is refused and the retry finds the first
+                "unique": 1 if _tf_ref_can_be_unique(dt) else 0,
                 "description": "Idempotency key from Testifield; the same event never makes two documents",
             },
             {
@@ -121,7 +140,8 @@ def ensure_webhooks(url=None, secret=None):
             # The webhook renders with the document as plain data in Frappe's
             # sandbox (no doc.as_json()); every value goes in through `tojson`
             # (webhook_body), so the body is valid JSON whatever a name holds.
-            wh.webhook_json = body_template(ev, whole_doc=dt in TF_DOCTYPES, doctype=dt)
+            # an order and an invoice carry a field list, never the supplier's contacts (testifield#484)
+            wh.webhook_json = body_template(ev, whole_doc=dt in TF_DOCTYPES and dt not in FINANCE_BODY_FIELDS, doctype=dt)
             # an HR record reaches Testifield only if Testifield made it (its tf_ref): never
             # an applicant, an employee or a claim entered in Desk (a Job Applicant's name
             # is an email address)
@@ -130,7 +150,8 @@ def ensure_webhooks(url=None, secret=None):
             # (tf_employee_ref): a webhook condition sees only doc and utils (PR 297 review)
             # a leave goes only for an Employee Testifield made (its fetched tf_employee_ref), never anyone
             # else's on the site; a holiday list names no person and goes on every save (PR 458 security review)
-            wh.condition = ("" if dt in TF_DOCTYPES or dt == "Holiday List"
+            # an order or an invoice only if Testifield made it (its tf_ref): never one typed in Desk (testifield#484)
+            wh.condition = ("" if (dt in TF_DOCTYPES and dt not in FINANCE_BODY_FIELDS) or dt == "Holiday List"
                             else ('doc.get("tf_employee_ref")' if dt in WATCHED_HR_DOCTYPES or dt == "Leave Application"
                                   else "doc.tf_ref"))
             wh.set("webhook_headers", [])

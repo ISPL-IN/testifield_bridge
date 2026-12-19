@@ -10,6 +10,20 @@ def _stub():
     f = types.ModuleType("frappe")
     f.store = types.SimpleNamespace(fields=None, commits=0)
     f.db = types.SimpleNamespace(commit=lambda: setattr(f.store, "commits", f.store.commits + 1))
+    # tf_ref columns and the documents' tf_refs per doctype, for the unique index (testifield#484)
+    f.store.columns, f.store.refs, f.store.sql, f.store.logs = set(), {}, [], []
+    f.db.has_column = lambda dt, col: dt in f.store.columns
+    def sql(q, *a):
+        f.store.sql.append(q)
+        dt = q.split("`tab", 1)[1].split("`", 1)[0]
+        refs = f.store.refs.get(dt, [])
+        if q.startswith("update"):
+            f.store.refs[dt] = [None if r == "" else r for r in refs]
+            return []
+        seen = [r for r in refs if r]
+        return [[len({r for r in seen if seen.count(r) > 1})]]
+    f.db.sql = sql
+    f.log_error = lambda title=None, message=None: f.store.logs.append((title, message))
     f.whitelist = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda fn: fn))
     f.store.webhooks = {}
     f.store.disabled = []
@@ -31,6 +45,7 @@ def _stub():
     f.new_doc = lambda dt: _new()
     f.get_meta = lambda dt: types.SimpleNamespace(is_submittable=dt in ("Leave Application", "Employee Promotion"))
     f._ = lambda s: s
+    f.ValidationError = type("ValidationError", (Exception,), {})
     utils = types.ModuleType("frappe.utils")
     pw = types.ModuleType("frappe.utils.password")
     pw.get_decrypted_password = lambda *a, **k: None
@@ -75,6 +90,45 @@ class Setup(unittest.TestCase):
         (line,) = self.f.store.fields["Purchase Order Item"]
         self.assertEqual((line["fieldname"], line["fieldtype"], line["read_only"], line["no_copy"]), ("tf_line", "Data", 1, 0))
         self.assertEqual(line["length"], 140)
+
+    # testifield#484 (PR 451 review 7): one document per tf_ref, by the database
+    def test_tf_ref_is_unique_where_no_two_documents_share_one(self):
+        self.f.store.columns = {"Purchase Order", "Journal Entry"}
+        self.f.store.refs = {"Purchase Order": ["order:1:issued", "", "", None], "Journal Entry": ["je:1", "je:2"]}
+        self.setup.ensure_custom_fields()
+        for dt in self.api.TF_DOCTYPES:
+            (ref,) = [x for x in self.f.store.fields[dt] if x["fieldname"] == "tf_ref"]
+            self.assertEqual(ref["unique"], 1, dt)
+        self.assertEqual(self.f.store.refs["Purchase Order"], ["order:1:issued", None, None, None], "a Desk order's empty tf_ref is NULL")
+        self.assertEqual(self.f.store.logs, [])
+
+    def test_a_doctype_where_two_documents_share_a_tf_ref_keeps_the_plain_index_and_logs_the_count_only(self):
+        self.f.store.columns = {"Purchase Invoice"}
+        self.f.store.refs = {"Purchase Invoice": ["pi:7", "pi:7", ""]}
+        self.setup.ensure_custom_fields()
+        (ref,) = [x for x in self.f.store.fields["Purchase Invoice"] if x["fieldname"] == "tf_ref"]
+        self.assertEqual(ref["unique"], 0)
+        self.assertEqual(ref["search_index"], 1)
+        self.assertEqual(self.f.store.logs, [("Testifield: Purchase Invoice tf_ref not unique",
+                                              "Purchase Invoice: 1 tf_ref values are carried by more than one document; the unique index waits")])
+        self.assertEqual(self.f.store.refs["Purchase Invoice"], ["pi:7", "pi:7", ""], "nothing changed where the index waits")
+
+    # testifield#484 (PR 451 reviews): an order or an invoice reaches Testifield only if Testifield made it, as a field list
+    def test_order_and_invoice_webhooks_carry_a_tf_ref_condition_and_a_field_list(self):
+        hr = importlib.import_module("testifield_bridge.hr")
+        hr.hrms_installed = lambda: False
+        self.f.get_meta = lambda dt: types.SimpleNamespace(is_submittable=dt in ("Purchase Order", "Purchase Invoice", "Journal Entry"))
+        self.setup.ensure_webhooks(url="https://tf.example/hook", secret="s")
+        w = self.f.store.webhooks
+        for dt in ("Purchase Order", "Purchase Invoice"):
+            for ev in ("after_insert", "on_submit", "on_cancel", "on_update_after_submit"):
+                self.assertEqual(w[f"TF {dt} {ev}"]["condition"], "doc.tf_ref", (dt, ev))
+                body = w[f"TF {dt} {ev}"]["webhook_json"]
+                self.assertNotIn("doc | tojson", body)
+                self.assertNotIn("contact", body)
+                self.assertIn('"grand_total"', body)
+        self.assertEqual(w["TF Journal Entry on_submit"]["condition"], "")
+        self.assertIn('"doc": {{ doc | tojson }}', w["TF Journal Entry on_submit"]["webhook_json"])
 
     # testifield#444
     def test_leave_and_holiday_webhooks_on_their_own_events_stale_ones_switched_off(self):
