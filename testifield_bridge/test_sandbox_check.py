@@ -370,5 +370,94 @@ class AttendanceLeaveCheck(unittest.TestCase):
         self.assertNotIn("HR-EMP", buf.getvalue())
 
 
+
+@unittest.skipIf(REAL, "runs without a site")
+class BridgeGuardsCheck(unittest.TestCase):
+    """testifield#584: the 0.1.33 and 0.1.34 guards on the site's own ERPNext; only on a sandbox; nothing kept."""
+
+    def setUp(self):
+        self.f = _stub()
+        for m in ("testifield_bridge.sandbox_check", "testifield_bridge.hr", "testifield_bridge.attendance",
+                  "testifield_bridge.leave", "testifield_bridge.api"):
+            sys.modules.pop(m, None)
+        self.sc = importlib.import_module("testifield_bridge.sandbox_check")
+        self.att = importlib.import_module("testifield_bridge.attendance")
+        sc, P = self.sc, self.att.PaidPeriodError
+        sc._guards_fixtures = lambda: {"today": "2026-12-20", "employee": "HR-EMP-9", "company": "C", "start": "2026-11-01",
+                                       "day": "2026-11-10", "leave_day": "2026-11-11"}
+        sc._draft_slip = lambda fx: self.f.log.append(("slip",))
+        sc._paid_slip = lambda fx: (self.f.log.append(("paid_slip as", self.f.session.user)), "Sal Slip/HR-EMP-9/00001")[1]
+        def refuse(*a):
+            raise P("covered")
+        sc._hr_attendance = lambda fx: (self.f.log.append(("attendance as", self.f.session.user)), refuse())[1]
+        sc._hr_leave = lambda fx: refuse()
+        sc._two_journals = lambda: "saved"
+        sc._not_unique = lambda: []
+        sc._unconditioned = lambda: []
+
+    def test_only_on_a_sandbox(self):
+        for v in (0, None, "0"):
+            with self.assertRaisesRegex(Exception, "sandbox only"):
+                self.sc.bridge_guards_check(sandbox=v)
+
+    def test_records_each_guard_and_ok_and_rolls_everything_back(self):
+        out = self.sc.bridge_guards_check(sandbox=1)
+        self.assertEqual(out, {"paid_slip_names_the_slip": "named", "attendance_on_paid_day": "refused",
+                               "leave_over_paid_day": "refused", "desk_journals_without_tf_ref": "saved",
+                               "tf_ref_not_unique": [], "webhooks_without_condition": [], "run_on": "2026-12-20", "ok": True})
+        self.assertIn(("paid_slip as", "testifield-hr@erp.internal"), self.f.log)
+        self.assertIn(("attendance as", "testifield-hr@erp.internal"), self.f.log)
+        log = self.f.log
+        self.assertEqual(log[-1], ("rollback",), "everything after the test Employee is rolled back")
+        self.assertEqual([x for x in log if x == ("commit",)], [("commit",)], "one commit: the fixtures, before anything is made")
+        self.assertLess(log.index(("commit",)), log.index(("slip",)))
+        self.assertEqual(self.f.session.user, "Administrator")
+
+    def test_only_the_bridges_own_refusal_counts_another_validation_is_an_error(self):
+        self.sc._hr_attendance = lambda fx: (_ for _ in ()).throw(self.f.ValidationError("joined later"))
+        self.sc._hr_leave = lambda fx: "accepted"
+        out = self.sc.bridge_guards_check(sandbox=1)
+        self.assertEqual((out["attendance_on_paid_day"], out["leave_over_paid_day"], out["ok"]),
+                         ("error: ValidationError", "accepted", False))
+
+    def test_a_missing_index_or_condition_fails_ok_and_is_named_by_doctype(self):
+        self.sc._not_unique = lambda: ["Journal Entry"]
+        self.sc._unconditioned = lambda: ["Sales Invoice"]
+        out = self.sc.bridge_guards_check(sandbox=1)
+        self.assertEqual((out["tf_ref_not_unique"], out["webhooks_without_condition"], out["ok"]), (["Journal Entry"], ["Sales Invoice"], False))
+
+    def test_a_failure_part_way_still_rolls_back_as_administrator(self):
+        self.sc._draft_slip = lambda fx: (_ for _ in ()).throw(RuntimeError("no slip"))
+        with self.assertRaises(RuntimeError):
+            self.sc.bridge_guards_check(sandbox=1)
+        self.assertEqual(self.f.log[-1], ("rollback",))
+        self.assertEqual(self.f.session.user, "Administrator")
+
+    def test_the_output_names_no_person(self):
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.sc.bridge_guards_check(sandbox=1)
+        self.assertNotIn("HR-EMP", buf.getvalue())
+        self.assertNotIn("Sal Slip", buf.getvalue())
+
+    def test_the_index_and_webhook_reads(self):
+        sc = importlib.import_module("testifield_bridge.sandbox_check")
+        importlib.reload(sc)
+        api = importlib.import_module("testifield_bridge.api")
+        # Project: tf_ref alone; Stock Entry: a unique index that merely includes tf_ref (not its own); the rest: none
+        idx = {"Project": [{"Key_name": "tf_ref", "Column_name": "tf_ref"}],
+               "Stock Entry": [{"Key_name": "pair", "Column_name": "tf_ref"}, {"Key_name": "pair", "Column_name": "name"}]}
+        self.f.db.sql = lambda q, as_dict=False: idx.get(q.split("`tab", 1)[1].split("`", 1)[0], [])
+        self.assertEqual(sorted(sc._not_unique()), sorted(set(api.TF_DOCTYPES) - {"Project"}))
+        ok = lambda dt, ev="on_submit", en=1, c="doc.tf_ref": {"webhook_doctype": dt, "webhook_docevent": ev, "enabled": en, "condition": c}
+        hooks = [ok("Sales Invoice"), ok("Sales Invoice", "on_cancel"),
+                 ok("Purchase Order"), ok("Purchase Order", "after_insert", c=""),          # another event without it
+                 ok("Purchase Invoice", en=0),                                              # only a disabled one
+                 ok("Payment Entry"), ok("Stock Entry"), ok("Purchase Receipt", "on_cancel")]   # no submit hook
+        self.f.get_all = lambda dt, **k: hooks if dt == "Webhook" else []
+        self.assertEqual(sc._unconditioned(), ["Purchase Order", "Purchase Invoice", "Purchase Receipt"])
+
+
 if __name__ == "__main__":
     unittest.main()

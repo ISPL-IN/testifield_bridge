@@ -70,6 +70,13 @@ already exists. The decision's test: `python3 -B -I -m unittest discover -s .git
 
 ## Sandbox check
 
+`sandbox_check.bridge_guards_check` (0.1.35, testifield#584), sandbox only: on the site's own ERPNext and
+Frappe HR, whether `attendance.paid_slip` names a draft Salary Slip, whether testifield-hr's Attendance and
+approved leave on that day are refused (`PaidPeriodError`), whether two Journal Entries without `tf_ref` save
+under the unique index, and which finance doctypes lack the index or which trimmed webhooks lack the
+`doc.tf_ref` condition. Everything it makes is rolled back but its fixtures (the test Employee, and the sandbox
+Holiday List and Leave Type where missing); one JSON line, no person.
+
 `sandbox_check.gratuity_submit_check` (sandbox only, testifield#217) shows the
 Gratuity submit path on a sandbox:
 - a plain HR Manager's own submit is refused;
