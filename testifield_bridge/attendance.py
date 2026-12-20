@@ -7,6 +7,11 @@ check and the Employee's own permissions. The slip's name only, never a figure.
 guard: the same rule where it acts. An Attendance that testifield-hr submits or cancels on a day a slip covers is
 refused in the same transaction, so nothing changes between the adapter's check and the act. A person in Desk is not
 held by it: correcting a paid day is theirs to do.
+
+leave_guard: the same for a Leave Application (testifield#589). Frappe HR makes a leave's On Leave Attendance with
+validation skipped, and Frappe then skips the before_submit and before_cancel hooks, so the Attendance guard alone
+never saw it (the sandbox check, 21 Dec). The leave itself is refused, before submit and before cancel, and the
+Attendance guard also runs on on_submit and on_cancel, which Frappe runs whatever the flags.
 """
 import frappe
 from frappe import _
@@ -37,6 +42,20 @@ def paid_slip(employee, from_date, to_date):
     if not frappe.db.get_value("Employee", employee, "tf_ref"):
         frappe.throw(_("{0} is not an Employee Testifield made").format(employee))
     return {"slip": _slip(employee, from_date, to_date) or None}
+
+
+def leave_guard(doc, method=None):
+    """doc_events on Leave Application, before_submit and before_cancel: testifield-hr never grants or withdraws
+    leave over a day a Salary Slip covers."""
+    if frappe.session.user != hr.HR_USER:
+        return
+    start, end, employee = str(doc.get("from_date") or ""), str(doc.get("to_date") or ""), doc.get("employee")
+    if not start or not end or not employee:
+        frappe.throw(_("Leave Application {0}: no employee or dates to check against pay").format(doc.name), PaidPeriodError)
+    slip = _slip(employee, start, end)
+    if slip:
+        frappe.throw(_("Leave Application {0}: Salary Slip {1} covers days from {2} to {3}; a person corrects a paid period").format(
+            doc.name, slip, start, end), PaidPeriodError)
 
 
 def guard(doc, method=None):
