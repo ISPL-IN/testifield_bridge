@@ -134,10 +134,36 @@ class Guard(unittest.TestCase):
         self.m.guard(self.doc, "before_cancel")
         self.assertEqual(self.store.asked, [])
 
-    def test_the_hook_is_registered_for_both_events(self):
+    # testifield#589: Frappe HR's own On Leave Attendance is inserted with validation skipped, which skips the
+    # before_ hooks; on_submit and on_cancel still run, and the leave is guarded itself
+    def test_the_hooks_are_registered_on_the_four_attendance_events_and_the_leave(self):
         hooks = importlib.import_module("testifield_bridge.hooks")
-        self.assertEqual(hooks.doc_events["Attendance"], {"before_submit": "testifield_bridge.attendance.guard",
-                                                          "before_cancel": "testifield_bridge.attendance.guard"})
+        self.assertEqual(hooks.doc_events["Attendance"], {e: "testifield_bridge.attendance.guard"
+                                                          for e in ("before_submit", "before_cancel", "on_submit", "on_cancel")})
+        self.assertEqual(hooks.doc_events["Leave Application"], {e: "testifield_bridge.attendance.leave_guard"
+                                                                 for e in ("before_submit", "before_cancel")})
+
+    def _leave(self, frm="2026-12-09", to="2026-12-11"):
+        v = {"employee": "HR-EMP-00001", "from_date": frm, "to_date": to}
+        return types.SimpleNamespace(name="HR-LAP-0001", get=lambda k: v.get(k))
+
+    def test_testifield_hr_never_grants_or_withdraws_leave_over_a_paid_day(self):
+        self.store.slips = [("HR-EMP-00001", "2026-12-01", "2026-12-10", 0)]
+        for event in ("before_submit", "before_cancel"):
+            with self.assertRaisesRegex(self.m.PaidPeriodError, "a person corrects a paid period", msg=event):
+                self.m.leave_guard(self._leave(), event)
+
+    def test_a_leave_outside_any_slip_passes_and_a_person_in_desk_is_not_held(self):
+        self.store.slips = [("HR-EMP-00001", "2026-11-01", "2026-11-30", 1), ("HR-EMP-00001", "2026-12-01", "2026-12-31", 2)]
+        self.m.leave_guard(self._leave(), "before_submit")
+        self.store.slips = [("HR-EMP-00001", "2026-12-01", "2026-12-31", 1)]
+        self.f.session.user = "hr.manager@example.com"
+        self.m.leave_guard(self._leave(), "before_submit")
+
+    def test_a_leave_with_no_dates_or_employee_is_refused(self):
+        doc = types.SimpleNamespace(name="HR-LAP-0002", get=lambda k: None)
+        with self.assertRaisesRegex(self.m.PaidPeriodError, "no employee or dates"):
+            self.m.leave_guard(doc, "before_submit")
 
 
 if __name__ == "__main__":

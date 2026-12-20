@@ -140,6 +140,7 @@ On a site with Frappe HR (testifield#444; Testifield's spec `finance-core-bridge
 - **`leave.leave_balance(employee, leave_type, from_date, to_date)`**, POST, `testifield-hr` only: the balance Frappe HR's `get_leave_balance_on` gives, as one number. It refuses an Employee `testifield-hr` may not read, an unknown Leave Type, or a date not in ISO form.
 - **`attendance.paid_slip(employee, from_date, to_date)`** (0.1.33, testifield#484), POST, `testifield-hr` only: the name of a Salary Slip of the Employee, draft or submitted, whose period meets the dates, or null. Read from the database, so `testifield-hr` needs no read of Salary Slip; refused for an Employee it may not read or Testifield did not make.
 - **An Attendance guard** (0.1.33): `testifield-hr` never submits or cancels an Attendance on a day such a slip covers (`PaidPeriodError`, a validation, for a person); the check is in the same transaction as the act. A person in Desk is not held.
+- **And a leave guard** (0.1.36, testifield#589): `testifield-hr` never submits or cancels a Leave Application whose dates such a slip covers. Frappe HR makes a leave's On Leave Attendance with validation skipped, which skips the before-hooks, so the Attendance guard alone missed it (the sandbox check, 21 Dec); the Attendance guard now runs on submit and cancel too.
 - **`hr.payroll_based_on_attendance()`** sets Payroll Settings to pay on Attendance, where attendance is pushed (`hr-setup.sh`).
 - **`sandbox_check.attendance_leave_check`**, sandbox only, records on this site's hrms:
   - payroll_based_on;

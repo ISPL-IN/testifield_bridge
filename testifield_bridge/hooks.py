@@ -23,9 +23,17 @@ override_doctype_class = {"Job Applicant": "testifield_bridge.recruitment.JobApp
 
 # testifield-hr never submits or cancels an Attendance on a day a Salary Slip covers (testifield#484): the check is
 # in the same transaction as the act. Harmless where Frappe HR is not installed (no Attendance doctype).
+# 0.1.36 (testifield#589): on_submit and on_cancel too, which Frappe runs even for an Attendance inserted with
+# validation skipped (Frappe HR's On Leave days); and the leave itself.
 doc_events = {
     "Attendance": {
         "before_submit": "testifield_bridge.attendance.guard",
         "before_cancel": "testifield_bridge.attendance.guard",
+        "on_submit": "testifield_bridge.attendance.guard",
+        "on_cancel": "testifield_bridge.attendance.guard",
+    },
+    "Leave Application": {
+        "before_submit": "testifield_bridge.attendance.leave_guard",
+        "before_cancel": "testifield_bridge.attendance.leave_guard",
     },
 }
