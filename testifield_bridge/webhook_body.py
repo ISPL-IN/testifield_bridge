@@ -37,6 +37,18 @@ FINANCE_BODY_FIELDS = {
                        "currency", "status", "per_received", "per_billed", "docstatus", "tf_ref", "tf_user"),
     "Purchase Invoice": ("name", "supplier", "project", "company", "posting_date", "bill_no", "grand_total",
                          "outstanding_amount", "currency", "status", "docstatus", "tf_ref", "tf_user"),
+    # testifield#564 (PR 558 review): the other documents Testifield posts, the same way: never a customer's or a
+    # supplier's contact or address, never an item row. Journal Entry keeps its whole document and every one, Desk's
+    # included: Testifield raises a journal made outside it (project-finance.md section 11). Project, Warehouse and
+    # Cost Center carry no party.
+    "Sales Invoice": ("name", "customer", "project", "company", "posting_date", "grand_total", "outstanding_amount",
+                      "currency", "status", "irn", "docstatus", "tf_ref", "tf_user"),
+    "Payment Entry": ("name", "payment_type", "party_type", "party", "project", "company", "posting_date",
+                      "paid_amount", "received_amount", "reference_no", "docstatus", "tf_ref", "tf_user"),
+    "Stock Entry": ("name", "stock_entry_type", "project", "company", "posting_date", "from_warehouse", "to_warehouse",
+                    "total_outgoing_value", "total_incoming_value", "docstatus", "tf_ref", "tf_user"),
+    "Purchase Receipt": ("name", "supplier", "project", "company", "posting_date", "set_warehouse", "grand_total",
+                         "per_billed", "status", "is_return", "return_against", "docstatus", "tf_ref", "tf_user"),
 }
 
 # a doctype's child rows the body carries, and the fields of each: only these

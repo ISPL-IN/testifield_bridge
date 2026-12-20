@@ -307,13 +307,15 @@ class HrBridge(unittest.TestCase):
                 delattr(testifield_bridge, m)
         setup = importlib.import_module("testifield_bridge.setup")
         _Doc.get_password = lambda self, *a, **k: None
-        self.frappe.get_meta = lambda dt: types.SimpleNamespace(is_submittable=dt in ("Purchase Receipt", "Gratuity"))
+        self.frappe.get_meta = lambda dt: types.SimpleNamespace(is_submittable=dt in ("Purchase Receipt", "Journal Entry", "Gratuity"))
         self.addCleanup(lambda: delattr(_Doc, "get_password"))
         setup.ensure_webhooks(url="https://tf.example/api/finance/webhook", secret="s")
         hooks = {d["webhook_doctype"]: d for (t, _n), d in self.store.docs.items() if t == "Webhook"}
         self.assertEqual(hooks["Employee Separation"]["condition"], "doc.tf_ref")
         self.assertEqual(hooks["Gratuity"]["condition"], "doc.tf_ref")
-        self.assertEqual(hooks["Purchase Receipt"]["condition"], "")
+        # a journal reaches Testifield whoever made it (project-finance.md 11); a receipt only if Testifield made it (#564)
+        self.assertEqual(hooks["Journal Entry"]["condition"], "")
+        self.assertEqual(hooks["Purchase Receipt"]["condition"], "doc.tf_ref")
 
     def test_the_employee_and_salary_structure_assignment_webhooks_carry_their_own_fields(self):
         # #279: the Employee's twelve fields; a salary structure assigned in Desk reaches Testifield

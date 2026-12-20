@@ -139,5 +139,19 @@ class WebhookBody(unittest.TestCase):
         self.assertEqual(inv["doc"]["bill_no"], "B-9")
         self.assertNotIn("contact_display", inv["doc"])
 
+    # testifield#564: the other documents Testifield posts carry their field lists too, never a party's contacts or a row
+    def test_sales_invoice_payment_stock_and_receipt_bodies_carry_no_contact_or_row(self):
+        doc = {"name": "X-1", "modified": "m", "docstatus": 1, "tf_ref": "t:1", "tf_user": "person:3", "customer": "Test Client Ltd",
+               "supplier": "Test Supplier Ltd", "party": "Test Client Ltd", "grand_total": 100.0, "paid_amount": 100.0,
+               "customer_address": "12 Test Road", "contact_display": "Asha Rao", "contact_mobile": "98765 43210",
+               "contact_email": "asha@test.example", "address_display": "12 Test Road", "shipping_address": "12 Test Road",
+               "items": [{"item_code": "CABLE"}], "references": [{"reference_name": "SINV-1"}]}
+        for dt in ("Sales Invoice", "Payment Entry", "Stock Entry", "Purchase Receipt"):
+            text = ENV.from_string(body_template("on_submit", whole_doc=False, doctype=dt)).render(doc=dict(doc, doctype=dt))
+            body = json.loads(text)
+            self.assertEqual(body["tf_ref"], "t:1", dt)
+            for secret in ("Asha", "98765", "asha@", "Test Road", "CABLE", "SINV-1"):
+                self.assertNotIn(secret, text, (dt, secret))
+
 if __name__ == "__main__":
     unittest.main()

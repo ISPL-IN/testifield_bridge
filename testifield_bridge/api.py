@@ -50,6 +50,28 @@ def find_by_tf_ref(doctype, tf_ref):
     return rows[0] if rows else None
 
 
+def _guarded(doctype, name, tf_ref, modified, ptype):
+    """What submit_unchanged and cancel_unchanged both check before acting: a doctype the posting map writes, text
+    arguments, the caller's own permission on the doctype, a caller no person can sign in as; then the row, locked,
+    with the caller's permission on it and the tf_ref."""
+    if doctype not in TF_DOCTYPES:
+        frappe.throw(_("{0} is not a doctype Testifield posts to").format(doctype))
+    for value, what in ((name, "name"), (tf_ref, "tf_ref"), (modified, "modified")):
+        if not isinstance(value, str) or not value.strip():
+            frappe.throw(_("{0} is required, as text").format(what))
+    if not frappe.has_permission(doctype, ptype):
+        frappe.throw(_("{0} may not {1} {2}").format(frappe.session.user, ptype, doctype), frappe.PermissionError)
+    if frappe.db.exists("__Auth", {"doctype": "User", "name": frappe.session.user, "fieldname": "password"}):
+        frappe.throw(_("{0} has a password: a person could have edited its documents, so none is changed this way").format(frappe.session.user),
+                     frappe.PermissionError)
+    doc = frappe.get_doc(doctype, name, for_update=True)
+    if not frappe.has_permission(doctype, ptype, doc=doc):
+        frappe.throw(_("{0} may not {1} {2} {3}").format(frappe.session.user, ptype, doctype, name), frappe.PermissionError)
+    if doc.get("tf_ref") != tf_ref:
+        frappe.throw(_("{0} {1} does not carry tf_ref {2}").format(doctype, name, tf_ref))
+    return doc
+
+
 class ChangedSinceComparedError(frappe.ValidationError):
     """A draft edited after the adapter compared it: a person looks, nothing is submitted."""
 
@@ -61,23 +83,7 @@ def submit_unchanged(doctype, name, tf_ref, modified):
     10:00:00.123456", as str(datetime)), and the caller was the last to change it. The row is locked from this read to the submit, so a Desk edit cannot slip
     between them. The caller's own permissions submit it (no flag skips them). A submitted one is returned as it is;
     a cancelled one is refused."""
-    if doctype not in TF_DOCTYPES:
-        frappe.throw(_("{0} is not a doctype Testifield posts to").format(doctype))
-    for value, what in ((name, "name"), (tf_ref, "tf_ref"), (modified, "modified")):
-        if not isinstance(value, str) or not value.strip():
-            frappe.throw(_("{0} is required, as text").format(what))
-    if not frappe.has_permission(doctype, "submit"):
-        frappe.throw(_("{0} may not submit {1}").format(frappe.session.user, doctype), frappe.PermissionError)
-    # the modified_by check below trusts that no person works as the caller: a caller with a password could be one
-    # (PR 558 security review)
-    if frappe.db.exists("__Auth", {"doctype": "User", "name": frappe.session.user, "fieldname": "password"}):
-        frappe.throw(_("{0} has a password: a person could have edited its drafts, so none is submitted this way").format(frappe.session.user),
-                     frappe.PermissionError)
-    doc = frappe.get_doc(doctype, name, for_update=True)
-    if not frappe.has_permission(doctype, "submit", doc=doc):
-        frappe.throw(_("{0} may not submit {1} {2}").format(frappe.session.user, doctype, name), frappe.PermissionError)
-    if doc.get("tf_ref") != tf_ref:
-        frappe.throw(_("{0} {1} does not carry tf_ref {2}").format(doctype, name, tf_ref))
+    doc = _guarded(doctype, name, tf_ref, modified, "submit")
     if doc.docstatus == 1:
         return {"name": doc.name, "docstatus": 1, "existing": True}
     if doc.docstatus == 2:
@@ -88,4 +94,22 @@ def submit_unchanged(doctype, name, tf_ref, modified):
         frappe.throw(_("{0} {1} was changed after it was compared: a person must look at it").format(doctype, name),
                      ChangedSinceComparedError)
     doc.submit()
+    return {"name": doc.name, "docstatus": doc.docstatus, "existing": False}
+
+
+@frappe.whitelist(methods=["POST"])
+def cancel_unchanged(doctype, name, tf_ref, modified):
+    """Cancel the named submitted document only while it is the one the adapter read just before (testifield#564, PR 558
+    review): it carries tf_ref and its modified time is the one read. An amendment after submit, or anything else that
+    moved it, is refused for a person (ChangedSinceComparedError). Row locked, the caller's own cancel permission, no
+    caller with a password. A cancelled one is returned as it is; a draft is refused (nothing to cancel)."""
+    doc = _guarded(doctype, name, tf_ref, modified, "cancel")
+    if doc.docstatus == 2:
+        return {"name": doc.name, "docstatus": 2, "existing": True}
+    if doc.docstatus == 0:
+        frappe.throw(_("{0} {1} is a draft: there is nothing to cancel").format(doctype, name))
+    if str(doc.get("modified")) != modified:
+        frappe.throw(_("{0} {1} was changed after it was read: a person must look at it").format(doctype, name),
+                     ChangedSinceComparedError)
+    doc.cancel()
     return {"name": doc.name, "docstatus": doc.docstatus, "existing": False}

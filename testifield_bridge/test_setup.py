@@ -183,6 +183,14 @@ class Setup(unittest.TestCase):
                 self.assertIn('"grand_total"', body)
         self.assertEqual(w["TF Journal Entry on_submit"]["condition"], "")
         self.assertIn('"doc": {{ doc | tojson }}', w["TF Journal Entry on_submit"]["webhook_json"])
+        # testifield#564: the other four too; Journal Entry keeps its whole document and Desk's (project-finance.md 11)
+        self.f.get_meta = lambda dt: types.SimpleNamespace(is_submittable=dt not in ("Project", "Warehouse", "Cost Center"))
+        self.setup.ensure_webhooks(url="https://tf.example/hook", secret="s")
+        for dt in ("Sales Invoice", "Payment Entry", "Stock Entry", "Purchase Receipt"):
+            self.assertEqual(w[f"TF {dt} on_submit"]["condition"], "doc.tf_ref", dt)
+            self.assertNotIn("doc | tojson", w[f"TF {dt} on_submit"]["webhook_json"], dt)
+        self.assertEqual(w["TF Journal Entry on_cancel"]["condition"], "")
+        self.assertEqual(w["TF Project on_update"]["condition"], "")
 
     # testifield#444
     def test_leave_and_holiday_webhooks_on_their_own_events_stale_ones_switched_off(self):
