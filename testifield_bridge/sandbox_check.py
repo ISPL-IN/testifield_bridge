@@ -477,3 +477,135 @@ def _undo(made):
             frappe.db.rollback()
             failed += 1
     return failed
+
+
+# testifield#584: the bridge 0.1.33 and 0.1.34 guards, on this site's own ERPNext and Frappe HR
+GUARDS_EMPLOYEE = "TF Sandbox Guards"
+GUARDS_TF_REF = "tf-sandbox-check:guards"
+TRIMMED = ("Purchase Order", "Purchase Invoice", "Sales Invoice", "Payment Entry", "Stock Entry", "Purchase Receipt")
+
+
+def bridge_guards_check(sandbox=0):
+    """Sandbox only: what bridges 0.1.33 and 0.1.34 promise, on this site. It records whether
+    attendance.paid_slip, as testifield-hr, names a draft Salary Slip over a day; whether testifield-hr's
+    submit of an Attendance on that day is refused, and of an approved leave over it; whether two Journal
+    Entries with no tf_ref both save under the unique index; which finance doctypes lack the unique tf_ref
+    index in the database; which trimmed webhooks lack the tf_ref condition. Everything it makes is rolled
+    back; only its test Employee stays. Prints one JSON line, naming no person.
+
+        bench --site <site> execute testifield_bridge.sandbox_check.bridge_guards_check --kwargs '{"sandbox": 1}'
+    """
+    _guard(sandbox)
+    frappe.set_user("Administrator")
+    fx = _guards_fixtures()
+    frappe.db.commit()                          # the test Employee only; everything below is rolled back
+    out = {}
+    try:
+        _draft_slip(fx)
+        frappe.set_user(hr.HR_USER)
+        out["paid_slip_names_the_slip"] = _try(lambda: "named" if _paid_slip(fx) else "missed")
+        out["attendance_on_paid_day"] = _try(lambda: _hr_attendance(fx))
+        out["leave_over_paid_day"] = _try(lambda: _hr_leave(fx))
+        frappe.set_user("Administrator")
+        out["desk_journals_without_tf_ref"] = _try(lambda: _two_journals())
+        out["tf_ref_not_unique"] = _not_unique()
+        out["webhooks_without_condition"] = _unconditioned()
+    finally:
+        frappe.set_user("Administrator")
+        frappe.db.rollback()
+    out["run_on"] = str(fx["today"])
+    out["ok"] = (out["paid_slip_names_the_slip"] == "named" and out["attendance_on_paid_day"] == "refused"
+                 and out["leave_over_paid_day"] == "refused" and out["desk_journals_without_tf_ref"] == "saved"
+                 and out["tf_ref_not_unique"] == [] and out["webhooks_without_condition"] == [])
+    print(json.dumps(out))
+    return out
+
+
+def _try(step):
+    """A step's outcome in a word, nothing committed: what it returned, refused (the bridge's PaidPeriodError
+    only), or the error's class. Any other validation is an error, never a refusal."""
+    from testifield_bridge.attendance import PaidPeriodError
+    try:
+        return step() or "accepted"
+    except PaidPeriodError:
+        return "refused"
+    except Exception as e:      # reported, never raised
+        return f"error: {type(e).__name__}"
+
+
+def _guards_fixtures():
+    from frappe.utils import add_days, add_years, get_first_day, getdate, nowdate
+    today = getdate(nowdate())
+    joined = add_years(today, -1)
+    holidays = _holiday_list(add_years(today, -3), add_years(today, 1))
+    employee = _plain_employee(GUARDS_EMPLOYEE, joined, holidays)
+    if frappe.db.get_value("Employee", employee, "tf_ref") != GUARDS_TF_REF:
+        frappe.db.set_value("Employee", employee, "tf_ref", GUARDS_TF_REF)   # paid_slip serves Testifield's only
+    if not frappe.db.exists("Leave Type", LEAVE_TYPE):
+        frappe.get_doc({"doctype": "Leave Type", "leave_type_name": LEAVE_TYPE, "allow_negative": 1,
+                        "include_holiday": 1}).insert(ignore_permissions=True)
+    start = get_first_day(add_days(today, -40))
+    return {"today": today, "employee": employee, "company": COMPANY, "start": start, "day": add_days(start, 9),
+            "leave_day": add_days(start, 10)}
+
+
+def _draft_slip(fx):
+    """A draft Salary Slip over the month: pay computed, in Testifield's terms. Its figures do not matter, so
+    the computation is skipped; it is rolled back with the rest."""
+    from frappe.utils import get_last_day
+    s = frappe.new_doc("Salary Slip")
+    s.update({"employee": fx["employee"], "company": COMPANY, "payroll_frequency": "Monthly", "start_date": fx["start"],
+              "end_date": get_last_day(fx["start"]), "posting_date": get_last_day(fx["start"])})
+    s.flags.ignore_validate = True
+    s.insert(ignore_permissions=True, ignore_mandatory=True)
+
+
+def _paid_slip(fx):
+    from testifield_bridge.attendance import paid_slip
+    day = str(fx["day"])
+    return paid_slip(fx["employee"], day, day)["slip"]
+
+
+def _hr_attendance(fx):
+    a = frappe.get_doc({"doctype": "Attendance", "employee": fx["employee"], "attendance_date": fx["day"],
+                        "status": "Present", "company": COMPANY})
+    a.flags.ignore_permissions = True           # the guard is tested, not testifield-hr's roles
+    a.insert()
+    a.submit()
+    return "accepted"
+
+
+def _hr_leave(fx):
+    la = frappe.get_doc({"doctype": "Leave Application", "employee": fx["employee"], "leave_type": LEAVE_TYPE,
+                         "from_date": fx["leave_day"], "to_date": fx["leave_day"], "posting_date": fx["today"],
+                         "company": COMPANY, "status": "Approved"})
+    la.flags.ignore_permissions = True
+    la.insert()
+    la.submit()
+    return "accepted"
+
+
+def _two_journals():
+    from frappe.utils import nowdate
+    cash = frappe.get_cached_value("Company", COMPANY, "default_cash_account")
+    expense = frappe.db.get_value("Account", {"company": COMPANY, "root_type": "Expense", "is_group": 0}, "name")
+    cost_center = frappe.get_cached_value("Company", COMPANY, "cost_center")
+    for _n in range(2):
+        je = frappe.get_doc({"doctype": "Journal Entry", "company": COMPANY, "posting_date": nowdate(),
+                             "voucher_type": "Journal Entry", "user_remark": "sandbox check",
+                             "accounts": [{"account": expense, "debit_in_account_currency": 1, "cost_center": cost_center},
+                                          {"account": cash, "credit_in_account_currency": 1, "cost_center": cost_center}]})
+        je.insert(ignore_permissions=True)
+    return "saved"
+
+
+def _not_unique():
+    """The finance doctypes whose tf_ref has no unique index in the database itself."""
+    from testifield_bridge.api import TF_DOCTYPES
+    return [dt for dt in TF_DOCTYPES
+            if not frappe.db.sql(f"show index from `tab{dt}` where Column_name = 'tf_ref' and Non_unique = 0")]
+
+
+def _unconditioned():
+    """The trimmed webhooks whose condition is not doc.tf_ref (an enabled one, on submit)."""
+    return [dt for dt in TRIMMED if frappe.db.get_value("Webhook", f"TF {dt} on_submit", "condition") != "doc.tf_ref"]
