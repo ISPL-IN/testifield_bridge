@@ -601,12 +601,28 @@ def _two_journals():
 
 
 def _not_unique():
-    """The finance doctypes whose tf_ref has no unique index in the database itself."""
+    """The finance doctypes whose tf_ref has no unique index of its own in the database: an index on tf_ref alone,
+    never a wider one that merely includes it (PR 585 security review)."""
     from testifield_bridge.api import TF_DOCTYPES
-    return [dt for dt in TF_DOCTYPES
-            if not frappe.db.sql(f"show index from `tab{dt}` where Column_name = 'tf_ref' and Non_unique = 0")]
+    out = []
+    for dt in TF_DOCTYPES:
+        rows = frappe.db.sql(f"show index from `tab{dt}` where Non_unique = 0", as_dict=True)
+        keys = {}
+        for r in rows:
+            keys.setdefault(r["Key_name"], []).append(r["Column_name"])
+        if ["tf_ref"] not in keys.values():
+            out.append(dt)
+    return out
 
 
 def _unconditioned():
-    """The trimmed webhooks whose condition is not doc.tf_ref (an enabled one, on submit)."""
-    return [dt for dt in TRIMMED if frappe.db.get_value("Webhook", f"TF {dt} on_submit", "condition") != "doc.tf_ref"]
+    """The trimmed doctypes with any enabled TF webhook whose condition is not doc.tf_ref, or with no enabled TF
+    webhook on submit at all (PR 585 security review): every event is read, not only the submit's."""
+    hooks = frappe.get_all("Webhook", filters={"name": ["like", "TF %"]},
+                           fields=["webhook_doctype", "webhook_docevent", "enabled", "condition"])
+    out = []
+    for dt in TRIMMED:
+        mine = [h for h in hooks if h.get("webhook_doctype") == dt and h.get("enabled")]
+        if not any(h.get("webhook_docevent") == "on_submit" for h in mine) or any(h.get("condition") != "doc.tf_ref" for h in mine):
+            out.append(dt)
+    return out

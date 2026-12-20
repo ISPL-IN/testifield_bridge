@@ -444,13 +444,19 @@ class BridgeGuardsCheck(unittest.TestCase):
     def test_the_index_and_webhook_reads(self):
         sc = importlib.import_module("testifield_bridge.sandbox_check")
         importlib.reload(sc)
-        uniq = {"Project", "Stock Entry"}
-        self.f.db.sql = lambda q: [["x"]] if q.split("`tab", 1)[1].split("`", 1)[0] in uniq else []
         api = importlib.import_module("testifield_bridge.api")
-        self.assertEqual(sorted(sc._not_unique()), sorted(set(api.TF_DOCTYPES) - uniq))
-        conds = {"TF Sales Invoice on_submit": "doc.tf_ref", "TF Purchase Order on_submit": "doc.tf_ref"}
-        self.f.db.get_value = lambda dt, name, field: conds.get(name, "")
-        self.assertEqual(sc._unconditioned(), ["Purchase Invoice", "Payment Entry", "Stock Entry", "Purchase Receipt"])
+        # Project: tf_ref alone; Stock Entry: a unique index that merely includes tf_ref (not its own); the rest: none
+        idx = {"Project": [{"Key_name": "tf_ref", "Column_name": "tf_ref"}],
+               "Stock Entry": [{"Key_name": "pair", "Column_name": "tf_ref"}, {"Key_name": "pair", "Column_name": "name"}]}
+        self.f.db.sql = lambda q, as_dict=False: idx.get(q.split("`tab", 1)[1].split("`", 1)[0], [])
+        self.assertEqual(sorted(sc._not_unique()), sorted(set(api.TF_DOCTYPES) - {"Project"}))
+        ok = lambda dt, ev="on_submit", en=1, c="doc.tf_ref": {"webhook_doctype": dt, "webhook_docevent": ev, "enabled": en, "condition": c}
+        hooks = [ok("Sales Invoice"), ok("Sales Invoice", "on_cancel"),
+                 ok("Purchase Order"), ok("Purchase Order", "after_insert", c=""),          # another event without it
+                 ok("Purchase Invoice", en=0),                                              # only a disabled one
+                 ok("Payment Entry"), ok("Stock Entry"), ok("Purchase Receipt", "on_cancel")]   # no submit hook
+        self.f.get_all = lambda dt, **k: hooks if dt == "Webhook" else []
+        self.assertEqual(sc._unconditioned(), ["Purchase Order", "Purchase Invoice", "Purchase Receipt"])
 
 
 if __name__ == "__main__":
