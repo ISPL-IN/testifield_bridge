@@ -491,14 +491,15 @@ def bridge_guards_check(sandbox=0):
     submit of an Attendance on that day is refused, and of an approved leave over it; whether two Journal
     Entries with no tf_ref both save under the unique index; which finance doctypes lack the unique tf_ref
     index in the database; which trimmed webhooks lack the tf_ref condition. Everything it makes is rolled
-    back; only its test Employee stays. Prints one JSON line, naming no person.
+    back; only its fixtures stay (the test Employee, and the sandbox Holiday List and Leave Type where they were
+    missing). Prints one JSON line, naming no person.
 
         bench --site <site> execute testifield_bridge.sandbox_check.bridge_guards_check --kwargs '{"sandbox": 1}'
     """
     _guard(sandbox)
     frappe.set_user("Administrator")
     fx = _guards_fixtures()
-    frappe.db.commit()                          # the test Employee only; everything below is rolled back
+    frappe.db.commit()                          # the fixtures only; everything below is rolled back
     out = {}
     try:
         _draft_slip(fx)
