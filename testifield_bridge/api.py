@@ -113,3 +113,79 @@ def cancel_unchanged(doctype, name, tf_ref, modified):
                      ChangedSinceComparedError)
     doc.cancel()
     return {"name": doc.name, "docstatus": doc.docstatus, "existing": False}
+
+
+class AmendRefusedError(frappe.ValidationError):
+    """An order amendment Update Items cannot make as asked: a person changes the order (testifield#402)."""
+
+
+_SAME_ON_A_LINE = ("item_code", "uom", "warehouse", "description")
+
+
+@frappe.whitelist(methods=["POST"])
+def amend_order(name, tf_ref, new_tf_ref, modified, items, tf_user):
+    """Amend a submitted Purchase Order that has a receipt or a bill against it (testifield#402; finance-core-bridge.md,
+    Amendments): ERPNext's Update Items (update_child_qty_rate) changes quantities, rates and by-dates and adds lines,
+    then the order is relabelled from tf_ref to new_tf_ref, new lines get their tf_line, and a comment names who asked.
+    Guarded like cancel_unchanged: the caller's own write permission, no caller with a password, the row locked, the
+    tf_ref and the modified time the adapter read. A line left out, or a line's item, unit, warehouse or description
+    changed, is refused for a person; Update Items itself refuses a quantity below what was received or a rate on a
+    billed line. An order already carrying new_tf_ref is returned as it is."""
+    import json
+    for value, what in ((new_tf_ref, "new_tf_ref"), (tf_user, "tf_user")):
+        if not isinstance(value, str) or not value.strip():
+            frappe.throw(_("{0} is required, as text").format(what))
+    if isinstance(items, str):
+        items = json.loads(items)
+    if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
+        frappe.throw(_("items is required, as a list of lines"))
+    lines = [i.get("tf_line") for i in items]
+    if not all(isinstance(t, str) and t.strip() for t in lines) or len(set(lines)) != len(lines):
+        frappe.throw(_("every line needs a tf_line of its own"))
+    done = frappe.db.get_value("Purchase Order", name, "tf_ref") == new_tf_ref
+    doc = _guarded("Purchase Order", name, new_tf_ref if done else tf_ref, modified, "write")
+    if done:
+        return {"name": doc.name, "tf_ref": new_tf_ref, "existing": True}
+    if doc.docstatus != 1:
+        frappe.throw(_("Purchase Order {0} is not submitted: only a submitted order is amended this way").format(name))
+    if str(doc.get("modified")) != modified:
+        frappe.throw(_("Purchase Order {0} was changed after it was read: a person must look at it").format(name),
+                     ChangedSinceComparedError)
+    rows = {r.get("tf_line"): r for r in doc.get("items") or []}
+    if None in rows or "" in rows or len(rows) != len(doc.get("items") or []):
+        frappe.throw(_("Purchase Order {0} has a line without a tf_line of its own: a person changes it").format(name),
+                     AmendRefusedError)
+    gone = set(rows) - set(lines)
+    if gone:
+        frappe.throw(_("Purchase Order {0}: a line is left out ({1}); lines are not removed after a receipt or a bill")
+                     .format(name, ", ".join(sorted(gone))), AmendRefusedError)
+    trans, added = [], []
+    for i in items:
+        row = rows.get(i["tf_line"])
+        if row is not None:
+            for k in _SAME_ON_A_LINE:
+                if k in i and (i.get(k) or None) != (row.get(k) or None):
+                    frappe.throw(_("Purchase Order {0} line {1}: its {2} changes; only quantity, rate and date may")
+                                 .format(name, i["tf_line"], k), AmendRefusedError)
+        else:
+            added.append(i["tf_line"])
+        trans.append({"docname": row.name if row is not None else None, "item_code": i.get("item_code"),
+                      "qty": i.get("qty"), "rate": i.get("rate"), "schedule_date": i.get("schedule_date"),
+                      "uom": i.get("uom") if row is None else row.get("uom"),
+                      "conversion_factor": row.get("conversion_factor") if row is not None else i.get("conversion_factor")})
+    from erpnext.controllers.accounts_controller import update_child_qty_rate
+    from frappe.utils import escape_html
+    update_child_qty_rate("Purchase Order", json.dumps(trans, default=str), name)
+    if added:
+        # Update Items appends the new lines in the order given, after the old ones
+        new_rows = [r for r in frappe.get_all("Purchase Order Item", filters={"parent": name, "parenttype": "Purchase Order"},
+                                              fields=["name", "idx"], order_by="idx asc")
+                    if r["name"] not in {row.name for row in rows.values()}]
+        if len(new_rows) != len(added):
+            frappe.throw(_("Purchase Order {0}: {1} lines were to be added and {2} were").format(name, len(added), len(new_rows)))
+        for r, t in zip(new_rows, added):
+            frappe.db.set_value("Purchase Order Item", r["name"], "tf_line", t, update_modified=False)
+    frappe.db.set_value("Purchase Order", name, "tf_ref", new_tf_ref, update_modified=False)
+    frappe.get_doc("Purchase Order", name).add_comment(
+        "Comment", escape_html(_("Amended by Testifield, asked by {0}: {1} is now {2}").format(tf_user, tf_ref, new_tf_ref)))
+    return {"name": name, "tf_ref": new_tf_ref, "existing": False}

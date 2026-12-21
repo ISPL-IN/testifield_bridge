@@ -41,6 +41,12 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   cancel. It cancels a submitted document only while it carries that `tf_ref` and the modified time the adapter
   read just before; anything that moved it since is refused for a person. A cancelled one is returned; a draft is
   refused.
+- `api.amend_order(name, tf_ref, new_tf_ref, modified, items, tf_user)` (0.1.37, testifield#402), POST: amends
+  a submitted Purchase Order with a receipt or a bill against it, under the same guards as a cancel and the
+  caller's write permission. ERPNext's Update Items changes quantities, rates and by-dates and adds lines; then
+  the order carries `new_tf_ref`, each new line its `tf_line`, and a comment names who asked. A line left out, or
+  a line's item, unit, warehouse or description changed, is refused for a person (`AmendRefusedError`), as Update
+  Items itself refuses a quantity below what was received. An order already carrying `new_tf_ref` is returned.
 - `setup.make_sandbox_fixtures` for a sandbox: a company, a supplier, an
   item, a warehouse, a cost centre.
 

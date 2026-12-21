@@ -176,5 +176,107 @@ class CancelUnchanged(unittest.TestCase):
         self.assertEqual(self.store.cancelled, [])
 
 
+@unittest.skipIf(REAL, "runs without a site")
+class AmendOrder(unittest.TestCase):
+    """testifield#402: an order with a receipt or a bill is amended through Update Items, relabelled, its new lines
+    carrying tf_line, and a comment naming who asked; anything else Update Items cannot do as asked is refused."""
+    def setUp(self):
+        self.f, self.store = _stub()
+        import testifield_bridge
+        for m in ("api", "hr"):
+            sys.modules.pop("testifield_bridge." + m, None)
+            if hasattr(testifield_bridge, m):
+                delattr(testifield_bridge, m)
+        st, d = self.store, self.store.doc
+        Doc = type(d)
+        d.update(docstatus=1, items=[Doc(name="row1", tf_line="L1", item_code="CEM", uom="Bag", conversion_factor=1, qty=10),
+                                     Doc(name="row2", tf_line="L2", item_code="STL", uom="Kg", conversion_factor=1, qty=5)])
+        st.calls, st.set, st.comments = [], [], []
+        st.added_rows = []
+        def get_value(dt, name, field):
+            return d.get(field)
+        def set_value(dt, name, field, value, update_modified=True):
+            st.set.append((dt, name, field, value, update_modified))
+            if dt == "Purchase Order":
+                d[field] = value
+        self.f.db.get_value, self.f.db.set_value = get_value, set_value
+        self.f.get_all = lambda dt, filters=None, fields=None, order_by=None: (
+            [{"name": "row1", "idx": 1}, {"name": "row2", "idx": 2}] + [{"name": n, "idx": 3 + i} for i, n in enumerate(st.added_rows)])
+        d.add_comment = lambda kind, text: st.comments.append(text)
+        u = types.ModuleType("frappe.utils")
+        u.escape_html = lambda s: s.replace("<", "&lt;").replace(">", "&gt;")
+        sys.modules["frappe.utils"] = u
+        def update_child_qty_rate(parent_doctype, trans_items, parent_doctype_name, child_docname="items"):
+            import json
+            rows = json.loads(trans_items)
+            st.calls.append((parent_doctype, rows, parent_doctype_name))
+            st.added_rows += ["new%d" % i for i, r in enumerate(rows) if not r["docname"]]
+        for mod in ("erpnext", "erpnext.controllers", "erpnext.controllers.accounts_controller"):
+            sys.modules[mod] = types.ModuleType(mod)
+        sys.modules["erpnext.controllers.accounts_controller"].update_child_qty_rate = update_child_qty_rate
+        self.m = importlib.import_module("testifield_bridge.api")
+
+    def tearDown(self):
+        for mod in ("frappe.utils", "erpnext", "erpnext.controllers", "erpnext.controllers.accounts_controller"):
+            sys.modules.pop(mod, None)
+
+    def ask(self, **k):
+        a = dict(name="PUR-ORD-0001", tf_ref="order:7:issued", new_tf_ref="order:9:issued", modified="2026-12-19 10:00:00.123456",
+                 tf_user="user:41", items=[dict(tf_line="L1", item_code="CEM", uom="Bag", qty=12, rate=400, schedule_date="2027-01-10"),
+                                           dict(tf_line="L2", item_code="STL", uom="Kg", qty=5, rate=70, schedule_date="2027-01-10")])
+        a.update(k)
+        return self.m.amend_order(**a)
+
+    def test_update_items_with_every_line_then_relabelled_with_a_comment(self):
+        self.assertEqual(self.ask(), {"name": "PUR-ORD-0001", "tf_ref": "order:9:issued", "existing": False})
+        (dt, rows, name), = self.store.calls
+        self.assertEqual((dt, name, [r["docname"] for r in rows], rows[0]["qty"]), ("Purchase Order", "PUR-ORD-0001", ["row1", "row2"], 12))
+        self.assertIn(("Purchase Order", "PUR-ORD-0001", "tf_ref", "order:9:issued", False), self.store.set)
+        self.assertEqual(self.store.comments, ["Amended by Testifield, asked by user:41: order:7:issued is now order:9:issued"])
+        self.assertTrue(self.store.locked[0], "the order is locked before anything is read from it")
+
+    def test_an_added_line_gets_its_tf_line(self):
+        self.ask(items=[dict(tf_line="L1", item_code="CEM", uom="Bag", qty=10, rate=400, schedule_date="2027-01-10"),
+                        dict(tf_line="L2", item_code="STL", uom="Kg", qty=5, rate=70, schedule_date="2027-01-10"),
+                        dict(tf_line="L3", item_code="SND", uom="Cft", qty=100, rate=50, schedule_date="2027-01-12")])
+        self.assertEqual(self.store.calls[0][1][2]["docname"], None)
+        self.assertIn(("Purchase Order Item", "new2", "tf_line", "L3", False), self.store.set)
+
+    def test_a_line_left_out_or_changed_in_kind_is_refused_before_update_items(self):
+        for items in ([dict(tf_line="L1", item_code="CEM", uom="Bag", qty=10, rate=400)],
+                      [dict(tf_line="L1", item_code="OPC", uom="Bag", qty=10, rate=400), dict(tf_line="L2", item_code="STL", qty=5, rate=70)],
+                      [dict(tf_line="L1", item_code="CEM", uom="Kg", qty=10, rate=400), dict(tf_line="L2", item_code="STL", qty=5, rate=70)]):
+            with self.assertRaises(self.m.AmendRefusedError, msg=str(items)):
+                self.ask(items=items)
+        self.assertEqual((self.store.calls, self.store.set), ([], []))
+
+    def test_an_order_moved_since_it_was_read_or_not_submitted_is_refused(self):
+        with self.assertRaises(self.m.ChangedSinceComparedError):
+            self.ask(modified="2026-12-19 11:00:00.000001")
+        self.store.doc["docstatus"] = 2
+        with self.assertRaisesRegex(_Throw, "not submitted"):
+            self.ask()
+        self.assertEqual(self.store.calls, [])
+
+    def test_already_relabelled_is_returned_as_it_is(self):
+        self.store.doc["tf_ref"] = "order:9:issued"
+        self.assertEqual(self.ask(modified="any"), {"name": "PUR-ORD-0001", "tf_ref": "order:9:issued", "existing": True})
+        self.assertEqual((self.store.calls, self.store.comments), ([], []))
+
+    def test_the_guards_hold(self):
+        for k in (dict(tf_ref="order:8:issued"), dict(new_tf_ref=""), dict(tf_user=None), dict(items=[]),
+                  dict(items=[dict(tf_line="L1"), dict(tf_line="L1")]), dict(name=["x"])):
+            with self.assertRaises(_Throw, msg=str(k)):
+                self.ask(**k)
+        self.store.passwords.add("testifield@erp.internal")
+        with self.assertRaisesRegex(self.f.PermissionError, "has a password"):
+            self.ask()
+        self.assertEqual(self.store.calls, [])
+
+    def test_who_asked_cannot_write_markup_into_the_comment(self):
+        self.ask(tf_user="<img src=x>")
+        self.assertNotIn("<img", self.store.comments[0])
+
+
 if __name__ == "__main__":
     unittest.main()
