@@ -203,6 +203,7 @@ class AmendOrder(unittest.TestCase):
         self.f.db.get_value, self.f.db.set_value = get_value, set_value
         st.billed, st.other_under_new = {}, False
         self.f.db.sql = lambda q, args: [[st.billed.get(args[0], 0)]]
+        st.queries = []
         self.f.db.exists = lambda dt, filters=None: (filters["name"] in st.passwords if dt == "__Auth"
                                                      else dt == "Purchase Order" and st.other_under_new)
         st.new_warehouse = None
@@ -324,7 +325,7 @@ class AmendOrder(unittest.TestCase):
 
     def test_the_guards_hold(self):
         for k in (dict(tf_ref="order:8:issued"), dict(new_tf_ref=""), dict(tf_user=None), dict(items=[]),
-                  dict(items=[dict(tf_line="L1"), dict(tf_line="L1")]), dict(name=["x"])):
+                  dict(items=[dict(tf_line="L1"), dict(tf_line="L1")]), dict(name=["x"]), dict(new_tf_ref="order:9:issued\norder:1:issued")):
             with self.assertRaises(_Throw, msg=str(k)):
                 self.ask(**k)
         self.store.passwords.add("testifield@erp.internal")
@@ -348,22 +349,20 @@ class OrderSuperseding(unittest.TestCase):
             if hasattr(testifield_bridge, m):
                 delattr(testifield_bridge, m)
         self.store.rows, self.store.filters = [], []
-        def get_list(dt, filters=None, fields=None, limit=None):
-            self.store.filters.append(filters)
-            return self.store.rows
-        self.f.get_list = get_list
+        def sql(q, args, as_dict=False):
+            self.store.filters.append(args)
+            return [r for r in self.store.rows if args[0] in r["tf_supersedes"]]
+        self.f.db.sql = sql
         self.m = importlib.import_module("testifield_bridge.api")
 
     def test_an_earlier_ref_finds_the_order_by_a_whole_line(self):
         self.store.rows = [dict(name="PUR-ORD-1", docstatus=1, modified="m", tf_ref="order:9:issued", tf_supersedes="order:7:issued\norder:8:issued"),
                            dict(name="PUR-ORD-2", docstatus=1, modified="m", tf_ref="order:x:issued", tf_supersedes="order:77:issued")]
         self.assertEqual(self.m.order_superseding("order:7:issued"), dict(name="PUR-ORD-1", docstatus=1, modified="m", tf_ref="order:9:issued"))
-        self.assertEqual(self.store.filters[0], [["tf_supersedes", "like", "%order:7:issued%"]])
-        self.assertIsNone(self.m.order_superseding("order:7"))
+        self.assertEqual(self.store.filters[0], ("order:7:issued",), "a parameter, no LIKE pattern")
+        self.assertIsNone(self.m.order_superseding("order:7"), "a whole line only")
 
-    def test_like_wildcards_are_escaped_and_only_the_finance_user_asks(self):
-        self.m.order_superseding("order:%_:issued")
-        self.assertEqual(self.store.filters[0][0][2], "%order:\\%\\_:issued%")
+    def test_only_the_finance_user_asks(self):
         self.f.session.user = "someone@example.com"
         with self.assertRaises(self.f.PermissionError):
             self.m.order_superseding("order:7:issued")

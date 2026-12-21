@@ -143,7 +143,7 @@ def amend_order(name, tf_ref, new_tf_ref, modified, items, tf_user):
     if frappe.session.user != FINANCE_USER:
         frappe.throw(_("Only {0} may amend an order this way").format(FINANCE_USER), frappe.PermissionError)
     for value, what in ((new_tf_ref, "new_tf_ref"), (tf_user, "tf_user")):
-        if not isinstance(value, str) or not value.strip() or len(value) > 140:
+        if not isinstance(value, str) or not value.strip() or len(value) > 140 or "\n" in value or "\r" in value:
             frappe.throw(_("{0} is required, as text of up to 140 characters").format(what))
     if isinstance(items, str):
         try:
@@ -189,13 +189,16 @@ def amend_order(name, tf_ref, new_tf_ref, modified, items, tf_user):
                 if k in i and (i.get(k) or None) != (row.get(k) or None):
                     frappe.throw(_("Purchase Order {0} line {1}: its {2} changes; only quantity, rate and date may")
                                  .format(name, i["tf_line"], k), AmendRefusedError)
-            billed = frappe.db.sql("""select coalesce(sum(qty), 0) from `tabPurchase Invoice Item`
-                                      where po_detail = %s and docstatus = 1""", (row.name,))[0][0]
-            if i["qty"] < float(row.get("received_qty") or 0) or i["qty"] < float(billed or 0):
+            # billed: the stock quantity of submitted invoices against the line, returns not netted, in the line's unit
+            billed = frappe.db.sql("""select coalesce(sum(pii.stock_qty), 0) from `tabPurchase Invoice Item` pii
+                                      join `tabPurchase Invoice` pi on pi.name = pii.parent
+                                      where pii.po_detail = %s and pii.docstatus = 1 and pi.is_return = 0""", (row.name,))[0][0]
+            billed = float(billed or 0) / float(row.get("conversion_factor") or 1)
+            if i["qty"] < float(row.get("received_qty") or 0) or i["qty"] < billed:
                 frappe.throw(_("Purchase Order {0} line {1}: the quantity is below what was received or billed on it")
                              .format(name, i["tf_line"]), AmendRefusedError)
             # a received or billed line keeps its rate: the receipts and bills are at it (PR 616 review)
-            if (float(row.get("received_qty") or 0) > 0 or float(billed or 0) > 0) and round(i["rate"] * 100) != round(float(row.get("rate") or 0) * 100):
+            if (float(row.get("received_qty") or 0) > 0 or billed > 0) and float(i["rate"]) != float(row.get("rate") or 0):
                 frappe.throw(_("Purchase Order {0} line {1}: its rate changes, and it is received or billed")
                              .format(name, i["tf_line"]), AmendRefusedError)
             trans.append({"docname": row.name, "item_code": row.get("item_code"), "qty": i["qty"], "rate": i["rate"],
@@ -240,9 +243,10 @@ def order_superseding(tf_ref):
         frappe.throw(_("tf_ref is required, as text"))
     if not frappe.has_permission("Purchase Order", "read"):
         frappe.throw(_("{0} may not read Purchase Order").format(frappe.session.user), frappe.PermissionError)
-    like = "%" + tf_ref.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    rows = frappe.get_list("Purchase Order", filters=[["tf_supersedes", "like", like]],
-                           fields=["name", "docstatus", "modified", "tf_ref", "tf_supersedes"], limit=20)
+    # every order whose earlier refs hold it, unlimited and past User Permissions (the caller may read the doctype):
+    # a row hidden or cut off would read as "none", and the adapter would make a second order (PR 616 review)
+    rows = frappe.db.sql("""select name, docstatus, modified, tf_ref, tf_supersedes from `tabPurchase Order`
+                            where locate(%s, tf_supersedes) > 0""", (tf_ref,), as_dict=True)
     rows = [r for r in rows if tf_ref in (r.get("tf_supersedes") or "").split("\n")]
     if len(rows) > 1:
         frappe.throw(_("{0} Purchase Orders once carried {1}: a person must look at it").format(len(rows), tf_ref))

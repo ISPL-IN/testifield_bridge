@@ -48,7 +48,7 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   new one), each new line its `tf_line`, and a comment names who asked. Refused for a person
   (`AmendRefusedError`), and nothing kept: a line left out; a line's item, unit, warehouse or description changed;
   a quantity below what was received or billed on the line (billed: submitted invoice lines against it, by
-  quantity); a line without an item, a quantity not above nothing, a negative rate; another order already under
+  stock quantity, returns aside); a line without an item, a quantity not above nothing, a negative rate; another order already under
   `new_tf_ref`; an added line Update Items put in another warehouse; a rate changed on a line received or billed.
   The refs the order carried before are kept in `tf_supersedes`, one a line. An order already carrying
   `new_tf_ref` is returned.
