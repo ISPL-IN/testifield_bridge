@@ -32,6 +32,10 @@ doc_events = {
         "on_submit": "testifield_bridge.attendance.guard",
         "on_cancel": "testifield_bridge.attendance.guard",
     },
+    # testifield#402: an amendment's draft is never submitted while the order it amends stands
+    "Purchase Order": {
+        "before_submit": "testifield_bridge.api.order_guard",
+    },
     "Leave Application": {
         "before_submit": "testifield_bridge.attendance.leave_guard",
         "before_cancel": "testifield_bridge.attendance.leave_guard",

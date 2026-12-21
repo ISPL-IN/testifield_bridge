@@ -41,6 +41,21 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   cancel. It cancels a submitted document only while it carries that `tf_ref` and the modified time the adapter
   read just before; anything that moved it since is refused for a person. A cancelled one is returned; a draft is
   refused.
+- `api.amend_order(name, tf_ref, new_tf_ref, modified, items, tf_user)` (0.1.37, testifield#402), POST,
+  `testifield@erp.internal` only: amends a submitted Purchase Order with a receipt or a bill against it, under the
+  same guards as a cancel and the caller's write permission. ERPNext's Update Items changes quantities, rates and
+  by-dates and adds lines; the order carries `new_tf_ref` before Update Items saves it (so its webhook names the
+  new one), each new line its `tf_line`, and a comment names who asked. Refused for a person
+  (`AmendRefusedError`), and nothing kept: a line left out; a line's item, unit, warehouse or description changed;
+  a quantity below what was received or billed on the line (billed: submitted invoice lines against it, by
+  stock quantity, returns aside); a line without an item, a quantity not above nothing, a negative rate; another order already under
+  `new_tf_ref`; an added line Update Items put in another warehouse; a rate changed on a line received or billed.
+  The refs the order carried before are kept in `tf_supersedes`, one a line. An order already carrying
+  `new_tf_ref` is returned.
+- `api.order_superseding(tf_ref)` (0.1.37), POST, `testifield@erp.internal` only: the Purchase Order that once
+  carried `tf_ref` (its `tf_supersedes`), or null, so a retry of an older version never makes a second order.
+- **An amendment guard** (0.1.37): a Purchase Order whose `amended_from` is still submitted is never submitted,
+  so a draft an amendment left for a person cannot stand beside the order it replaces.
 - `setup.make_sandbox_fixtures` for a sandbox: a company, a supplier, an
   item, a warehouse, a cost centre.
 

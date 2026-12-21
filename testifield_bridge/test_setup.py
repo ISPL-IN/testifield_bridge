@@ -85,7 +85,7 @@ class Setup(unittest.TestCase):
         self.assertIn("Purchase Order", self.api.TF_DOCTYPES)
         self.setup.ensure_custom_fields()
         names = [x["fieldname"] for x in self.f.store.fields["Purchase Order"]]
-        self.assertEqual(names, ["tf_ref", "tf_user"])
+        self.assertEqual(names, ["tf_ref", "tf_user", "tf_supersedes"])
 
     def test_purchase_order_item_carries_tf_line_read_only(self):
         self.setup.ensure_custom_fields()
