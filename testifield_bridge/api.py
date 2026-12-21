@@ -194,6 +194,10 @@ def amend_order(name, tf_ref, new_tf_ref, modified, items, tf_user):
             if i["qty"] < float(row.get("received_qty") or 0) or i["qty"] < float(billed or 0):
                 frappe.throw(_("Purchase Order {0} line {1}: the quantity is below what was received or billed on it")
                              .format(name, i["tf_line"]), AmendRefusedError)
+            # a received or billed line keeps its rate: the receipts and bills are at it (PR 616 review)
+            if (float(row.get("received_qty") or 0) > 0 or float(billed or 0) > 0) and round(i["rate"] * 100) != round(float(row.get("rate") or 0) * 100):
+                frappe.throw(_("Purchase Order {0} line {1}: its rate changes, and it is received or billed")
+                             .format(name, i["tf_line"]), AmendRefusedError)
             trans.append({"docname": row.name, "item_code": row.get("item_code"), "qty": i["qty"], "rate": i["rate"],
                           "schedule_date": i.get("schedule_date"), "uom": row.get("uom"),
                           "conversion_factor": row.get("conversion_factor")})
@@ -205,7 +209,8 @@ def amend_order(name, tf_ref, new_tf_ref, modified, items, tf_user):
     from erpnext.controllers.accounts_controller import update_child_qty_rate
     from frappe.utils import escape_html
     # relabelled first: Update Items reloads and saves the order, and that save's webhook then names new_tf_ref
-    frappe.db.set_value("Purchase Order", name, "tf_ref", new_tf_ref, update_modified=False)
+    earlier = "\n".join(x for x in ((doc.get("tf_supersedes") or "").strip(), tf_ref) if x)
+    frappe.db.set_value("Purchase Order", name, {"tf_ref": new_tf_ref, "tf_supersedes": earlier}, update_modified=False)
     update_child_qty_rate("Purchase Order", json.dumps(trans, default=str), name)
     if added:
         # Update Items appends the new lines in the order given, after the old ones
@@ -223,3 +228,29 @@ def amend_order(name, tf_ref, new_tf_ref, modified, items, tf_user):
     frappe.get_doc("Purchase Order", name).add_comment(
         "Comment", escape_html(_("Amended by Testifield, asked by {0}: {1} is now {2}").format(tf_user, tf_ref, new_tf_ref)))
     return {"name": name, "tf_ref": new_tf_ref, "docstatus": 1, "existing": False}
+
+
+@frappe.whitelist(methods=["POST"])
+def order_superseding(tf_ref):
+    """The Purchase Order that carried tf_ref before amend_order relabelled it (testifield#402), or None: a retry of an
+    older version's row finds the order it became. The finance user only, through its own read permission."""
+    if frappe.session.user != FINANCE_USER:
+        frappe.throw(_("Only {0} may look this up").format(FINANCE_USER), frappe.PermissionError)
+    if not isinstance(tf_ref, str) or not tf_ref.strip() or len(tf_ref) > 140:
+        frappe.throw(_("tf_ref is required, as text"))
+    if not frappe.has_permission("Purchase Order", "read"):
+        frappe.throw(_("{0} may not read Purchase Order").format(frappe.session.user), frappe.PermissionError)
+    like = "%" + tf_ref.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    rows = frappe.get_list("Purchase Order", filters=[["tf_supersedes", "like", like]],
+                           fields=["name", "docstatus", "modified", "tf_ref", "tf_supersedes"], limit=20)
+    rows = [r for r in rows if tf_ref in (r.get("tf_supersedes") or "").split("\n")]
+    if len(rows) > 1:
+        frappe.throw(_("{0} Purchase Orders once carried {1}: a person must look at it").format(len(rows), tf_ref))
+    return {k: rows[0][k] for k in ("name", "docstatus", "modified", "tf_ref")} if rows else None
+
+
+def order_guard(doc, method=None):
+    """before_submit on Purchase Order (testifield#402): an order amending one that is still submitted is refused, so
+    an amendment's draft left for a person is never submitted by hand beside the order it replaces."""
+    if doc.get("amended_from") and frappe.db.get_value("Purchase Order", doc.amended_from, "docstatus") == 1:
+        frappe.throw(_("Purchase Order {0} amends {1}, which still stands: cancel {1} first").format(doc.name, doc.amended_from))

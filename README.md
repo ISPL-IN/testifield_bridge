@@ -49,8 +49,13 @@ unmodified; everything here is fixtures and a few whitelisted helpers:
   (`AmendRefusedError`), and nothing kept: a line left out; a line's item, unit, warehouse or description changed;
   a quantity below what was received or billed on the line (billed: submitted invoice lines against it, by
   quantity); a line without an item, a quantity not above nothing, a negative rate; another order already under
-  `new_tf_ref`; an added line Update Items put in another warehouse. An order already carrying `new_tf_ref` is
-  returned.
+  `new_tf_ref`; an added line Update Items put in another warehouse; a rate changed on a line received or billed.
+  The refs the order carried before are kept in `tf_supersedes`, one a line. An order already carrying
+  `new_tf_ref` is returned.
+- `api.order_superseding(tf_ref)` (0.1.37), POST, `testifield@erp.internal` only: the Purchase Order that once
+  carried `tf_ref` (its `tf_supersedes`), or null, so a retry of an older version never makes a second order.
+- **An amendment guard** (0.1.37): a Purchase Order whose `amended_from` is still submitted is never submitted,
+  so a draft an amendment left for a person cannot stand beside the order it replaces.
 - `setup.make_sandbox_fixtures` for a sandbox: a company, a supplier, an
   item, a warehouse, a cost centre.
 

@@ -195,10 +195,11 @@ class AmendOrder(unittest.TestCase):
         st.added_rows = []
         def get_value(dt, name, field):
             return d.get(field)
-        def set_value(dt, name, field, value, update_modified=True):
-            st.set.append((dt, name, field, value, update_modified))
-            if dt == "Purchase Order":
-                d[field] = value
+        def set_value(dt, name, field, value=None, update_modified=True):
+            for k, v in (field.items() if isinstance(field, dict) else [(field, value)]):
+                st.set.append((dt, name, k, v, update_modified))
+                if dt == "Purchase Order":
+                    d[k] = v
         self.f.db.get_value, self.f.db.set_value = get_value, set_value
         st.billed, st.other_under_new = {}, False
         self.f.db.sql = lambda q, args: [[st.billed.get(args[0], 0)]]
@@ -275,6 +276,21 @@ class AmendOrder(unittest.TestCase):
                 self.ask(items=[dict(tf_line="L1", item_code="CEM", qty=10, rate=900), dict(tf_line="L2", item_code="STL", qty=5, rate=70)])
         self.assertEqual(self.store.calls, [])
 
+    # PR 616 review: a received or billed line keeps its rate
+    def test_a_rate_change_on_a_received_or_billed_line_is_refused(self):
+        self.store.doc["items"][0].update(rate=400, received_qty=2)
+        with self.assertRaisesRegex(self.m.AmendRefusedError, "its rate changes"):
+            self.ask(items=[dict(tf_line="L1", item_code="CEM", qty=12, rate=380), dict(tf_line="L2", item_code="STL", qty=5, rate=70)])
+        self.assertEqual(self.store.calls, [])
+        self.ask(items=[dict(tf_line="L1", item_code="CEM", qty=12, rate=400), dict(tf_line="L2", item_code="STL", qty=5, rate=60)])
+        self.assertEqual(len(self.store.calls), 1, "an unreceived line's rate may change")
+
+    # PR 616 review: the refs an order carried stay findable, so an older version's retry never makes a second order
+    def test_the_earlier_refs_are_kept_one_a_line(self):
+        self.store.doc["tf_supersedes"] = "order:5:issued"
+        self.ask()
+        self.assertIn(("Purchase Order", "PUR-ORD-0001", "tf_supersedes", "order:5:issued\norder:7:issued", False), self.store.set)
+
     def test_another_order_under_the_new_tf_ref_is_refused(self):
         self.store.other_under_new = True
         with self.assertRaisesRegex(self.m.AmendRefusedError, "already carries"):
@@ -319,6 +335,48 @@ class AmendOrder(unittest.TestCase):
     def test_who_asked_cannot_write_markup_into_the_comment(self):
         self.ask(tf_user="<img src=x>")
         self.assertNotIn("<img", self.store.comments[0])
+
+
+@unittest.skipIf(REAL, "runs without a site")
+class OrderSuperseding(unittest.TestCase):
+    """testifield#402 (PR 616 review): the order an older version's tf_ref became, and no hand submit beside it."""
+    def setUp(self):
+        self.f, self.store = _stub()
+        import testifield_bridge
+        for m in ("api", "hr"):
+            sys.modules.pop("testifield_bridge." + m, None)
+            if hasattr(testifield_bridge, m):
+                delattr(testifield_bridge, m)
+        self.store.rows, self.store.filters = [], []
+        def get_list(dt, filters=None, fields=None, limit=None):
+            self.store.filters.append(filters)
+            return self.store.rows
+        self.f.get_list = get_list
+        self.m = importlib.import_module("testifield_bridge.api")
+
+    def test_an_earlier_ref_finds_the_order_by_a_whole_line(self):
+        self.store.rows = [dict(name="PUR-ORD-1", docstatus=1, modified="m", tf_ref="order:9:issued", tf_supersedes="order:7:issued\norder:8:issued"),
+                           dict(name="PUR-ORD-2", docstatus=1, modified="m", tf_ref="order:x:issued", tf_supersedes="order:77:issued")]
+        self.assertEqual(self.m.order_superseding("order:7:issued"), dict(name="PUR-ORD-1", docstatus=1, modified="m", tf_ref="order:9:issued"))
+        self.assertEqual(self.store.filters[0], [["tf_supersedes", "like", "%order:7:issued%"]])
+        self.assertIsNone(self.m.order_superseding("order:7"))
+
+    def test_like_wildcards_are_escaped_and_only_the_finance_user_asks(self):
+        self.m.order_superseding("order:%_:issued")
+        self.assertEqual(self.store.filters[0][0][2], "%order:\\%\\_:issued%")
+        self.f.session.user = "someone@example.com"
+        with self.assertRaises(self.f.PermissionError):
+            self.m.order_superseding("order:7:issued")
+
+    def test_an_amendment_is_not_submitted_while_the_order_it_amends_stands(self):
+        status = {"PUR-ORD-1": 1}
+        self.f.db.get_value = lambda dt, name, field: status[name]
+        doc = types.SimpleNamespace(name="PUR-ORD-1-1", amended_from="PUR-ORD-1", get=lambda k: "PUR-ORD-1" if k == "amended_from" else None)
+        with self.assertRaisesRegex(_Throw, "still stands"):
+            self.m.order_guard(doc)
+        status["PUR-ORD-1"] = 2
+        self.m.order_guard(doc)
+        self.m.order_guard(types.SimpleNamespace(name="PUR-ORD-3", amended_from=None, get=lambda k: None))
 
 
 if __name__ == "__main__":

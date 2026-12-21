@@ -99,6 +99,12 @@ def ensure_custom_fields():
                 "description": "Who in Testifield caused this posting",
             },
         ]
+    # the tf_refs an order carried before amend_order relabelled it (testifield#402), one a line: a retry of an older
+    # version's row finds the order it became, never makes a second one
+    fields["Purchase Order"].append(
+        {"fieldname": "tf_supersedes", "label": "Testifield earlier refs", "fieldtype": "Small Text",
+         "insert_after": "tf_user", "read_only": 1, "no_copy": 1,
+         "description": "The Testifield refs this order carried before it was amended in place"})
     # each order line's id (testifield#399): a receipt line finds its order row by it, never by item code;
     # copied on amend, so an amended order's lines keep their ids
     fields["Purchase Order Item"] = [
