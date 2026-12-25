@@ -75,6 +75,7 @@ def setup_hr(sandbox=0):
         return {"hrms": False}
     out = {"hrms": True}
     out["fields"] = ensure_hr_custom_fields(strict=True)
+    out["number_history_rows_stripped"] = strip_number_history()
     out["settings"] = ensure_hr_settings()
     frappe.db.commit()      # the fields and the settings stand, whatever a fixture below does
     if int(sandbox or 0) == 1:
@@ -124,6 +125,10 @@ def extra_fields(doctype):
 # the bank, PAN, UAN and ESI fields of an Employee (testifield#281): HR Manager alone reads or writes them
 # (Ashish, 25 Dec), so an HR User, and the employee's own self-service, no longer see them in Desk
 NUMBER_FIELDS = ("bank_name", "bank_ac_no", "ifsc_code", "pan_number", "uan", "esi_no")
+# hidden as well, though Testifield never writes them (Ashish, 25 Dec): the PF member number and the IBAN
+HIDDEN_EMPLOYEE_FIELDS = NUMBER_FIELDS + ("provident_fund_account", "iban")
+# the Salary Slip's copies of the Employee's bank name and account number (fetch_from), hidden the same way
+HIDDEN_SLIP_FIELDS = ("bank_name", "bank_account_no")
 NUMBERS_ROLE = "HR Manager"
 
 
@@ -132,30 +137,60 @@ def ensure_numbers_hr_manager_only():
     custom field another app re-syncs), and HR Manager given read and write at that level. Idempotent; run
     after the custom fields, on setup and after every migrate. Returns the fields so set."""
     from frappe.permissions import add_permission, update_permission_property
-    meta = frappe.get_meta("Employee")
     done = []
-    for f in NUMBER_FIELDS:
-        if not meta.has_field(f):
+    for doctype, names, ptypes in (("Employee", HIDDEN_EMPLOYEE_FIELDS, ("read", "write")),
+                                   ("Salary Slip", HIDDEN_SLIP_FIELDS, ("read",))):
+        if not frappe.db.exists("DocType", doctype):
             continue
-        frappe.make_property_setter({"doctype": "Employee", "fieldname": f, "property": "permlevel",
-                                     "value": "1", "property_type": "Int"}, validate_fields_for_doctype=False)
-        done.append(f)
-    add_permission("Employee", NUMBERS_ROLE, 1)
-    for ptype in ("read", "write"):
-        update_permission_property("Employee", NUMBERS_ROLE, 1, ptype, 1)
-    frappe.clear_cache(doctype="Employee")
-    others = numbers_other_roles()
-    if others:
-        # another role holding the numbers' level would read them all: a person removes it (PR 34 review)
-        frappe.throw(_("Employee permission level 1 is also given to {0}: a person removes it, so the numbers are HR Manager's alone").format(others))
+        meta = frappe.get_meta(doctype)
+        for f in names:
+            if not meta.has_field(f):
+                continue
+            frappe.make_property_setter({"doctype": doctype, "fieldname": f, "property": "permlevel",
+                                         "value": "1", "property_type": "Int"}, validate_fields_for_doctype=False)
+            done.append(f"{doctype}.{f}")
+        add_permission(doctype, NUMBERS_ROLE, 1)
+        for ptype in ptypes:
+            update_permission_property(doctype, NUMBERS_ROLE, 1, ptype, 1)
+        frappe.clear_cache(doctype=doctype)
+        others = numbers_other_roles(doctype)
+        if others:
+            # another role holding the numbers' level would read them all: a person removes it (PR 34 review)
+            frappe.throw(_("{0} permission level 1 is also given to {1}: a person removes it, so the numbers are HR Manager's alone")
+                         .format(doctype, others))
     return done
 
 
-def numbers_other_roles():
-    """Roles other than HR Manager that may read Employee's permission level 1 or above, by the site's rules."""
-    table = "Custom DocPerm" if frappe.db.exists("Custom DocPerm", {"parent": "Employee"}) else "DocPerm"
-    rows = frappe.get_all(table, filters={"parent": "Employee", "permlevel": [">=", 1], "read": 1}, fields=["role"])
+def numbers_other_roles(doctype="Employee"):
+    """Roles other than HR Manager that may read the doctype's permission level 1 or above, by the site's rules."""
+    table = "Custom DocPerm" if frappe.db.exists("Custom DocPerm", {"parent": doctype}) else "DocPerm"
+    rows = frappe.get_all(table, filters={"parent": doctype, "permlevel": [">=", 1], "read": 1}, fields=["role"])
     return sorted({r["role"] for r in rows} - {NUMBERS_ROLE})
+
+
+def strip_number_history():
+    """Once, and harmless again (testifield#281, Ashish 25 Dec): an Employee's Version rows written before 0.1.38 lose
+    the old and new values of the hidden number fields; every other change they record stays. Returns how many rows
+    changed, never a value."""
+    import json
+    names = [r["name"] for r in frappe.get_all("Version", filters={"ref_doctype": "Employee"},
+                                                or_filters=[["data", "like", f"%{f}%"] for f in HIDDEN_EMPLOYEE_FIELDS],
+                                                fields=["name"])]
+    touched = 0
+    for name in names:
+        data = frappe.db.get_value("Version", name, "data")
+        try:
+            d = json.loads(data or "")
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or not isinstance(d.get("changed"), list):
+            continue
+        kept = [c for c in d["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in HIDDEN_EMPLOYEE_FIELDS)]
+        if len(kept) != len(d["changed"]):
+            d["changed"] = kept
+            frappe.db.set_value("Version", name, "data", json.dumps(d), update_modified=False)
+            touched += 1
+    return touched
 
 
 def ensure_hr_custom_fields(strict=False):

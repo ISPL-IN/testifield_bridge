@@ -117,8 +117,11 @@ def _stub_frappe():
     f.db = types.SimpleNamespace(exists=exists, get_value=get_value, commit=lambda: store.events.append(("commit",)),
                                  rollback=lambda: store.rolled_back.append(True),
                                  sql=lambda q, *a: store.events.append(("sql", q.split("(")[0])) or [[1]])
-    f.get_all = lambda table, filters, fields: [types.SimpleNamespace(role=r) for (t, p, r, sub) in store.perms
-                                                if t == table and p == filters["parent"] and sub == filters.get("submit", sub)]
+    store.versions = {}      # name -> data, an Employee's Version rows
+    f.get_all = lambda table, filters, fields, or_filters=None: (
+        [{"name": n} for n in store.versions] if table == "Version" else
+        [types.SimpleNamespace(role=r) for (t, p, r, sub) in store.perms
+         if t == table and p == filters["parent"] and sub == filters.get("submit", sub)])
     f.has_permission = lambda dt, ptype, doc=None, user=None: doc in store.readable_employees if dt == "Employee" else doc not in store.unreadable
     pw = types.ModuleType("frappe.utils.password")
     pw.get_decrypted_password = lambda *a, **k: "SECRET"
@@ -397,7 +400,7 @@ class HrBridge(unittest.TestCase):
         perms.update_permission_property = lambda dt, role, permlevel, ptype, value: self.store.perms.append((ptype, dt, role, permlevel, value))
         sys.modules["frappe.permissions"] = perms
         self.store.level1_roles = ["HR Manager"]
-        self.frappe.db.exists = (lambda orig: lambda dt, *a, **k: True if dt == "Custom DocPerm" else orig(dt, *a, **k))(self.frappe.db.exists)
+        self.frappe.db.exists = (lambda orig: lambda dt, *a, **k: True if dt in ("Custom DocPerm", "DocType") else orig(dt, *a, **k))(self.frappe.db.exists)
         logged = []
         self.frappe.log_error = lambda title, message: logged.append(message)
         def sql(q, *a):
@@ -426,11 +429,15 @@ class HrBridge(unittest.TestCase):
         for f in ("uan", "esi_no"):
             self.assertEqual((new[f]["permlevel"], new[f]["read_only"], new[f]["no_copy"]), (1, 1, 1), f)
         self.assertEqual((new["uan"]["length"], new["esi_no"]["length"]), (12, 10))
-        self.assertEqual([d["fieldname"] for d in self.store.setters], ["bank_name", "bank_ac_no", "pan_number", "uan", "esi_no"],
-                         "every number field the site has, at level 1 (ifsc_code absent here)")
+        self.assertEqual([(d["doctype"], d["fieldname"]) for d in self.store.setters],
+                         [("Employee", f) for f in ("bank_name", "bank_ac_no", "pan_number", "uan", "esi_no", "provident_fund_account", "iban")]
+                         + [("Salary Slip", "bank_name"), ("Salary Slip", "bank_account_no")],
+                         "every number field the site has, at level 1 (ifsc_code absent here); the PF account and IBAN too, "
+                         "and the slip's copies (Ashish, 25 Dec)")
         self.assertTrue(all(d["property"] == "permlevel" and d["value"] == "1" for d in self.store.setters))
         self.assertEqual(self.store.perms, [("add", "Employee", "HR Manager", 1), ("read", "Employee", "HR Manager", 1, 1),
-                                            ("write", "Employee", "HR Manager", 1, 1)])
+                                            ("write", "Employee", "HR Manager", 1, 1),
+                                            ("add", "Salary Slip", "HR Manager", 1), ("read", "Salary Slip", "HR Manager", 1, 1)])
 
     # PR 34 review: another role holding the numbers' level stops the HR set-up, and never an upgrade
     def test_another_role_at_the_numbers_level_is_refused_on_setup_logged_on_migrate(self):
@@ -440,6 +447,18 @@ class HrBridge(unittest.TestCase):
             self.hr.ensure_hr_custom_fields(strict=True)
         self.hr.ensure_hr_custom_fields()
         self.assertIn(("_Throw",), [(m,) for m in logged] or [(None,)], "after_migrate logs the class and goes on")
+
+    # Ashish, 25 Dec: an Employee's history written before 0.1.38 loses the numbers' values, nothing else
+    def test_old_history_loses_the_numbers_and_nothing_else(self):
+        import json
+        self.store.versions = {"V1": json.dumps({"changed": [["pan_number", "OLDPN1234X", "ABCDE1234F"], ["designation", "A", "B"]]}),
+                               "V2": json.dumps({"changed": [["iban", "x", "y"]]}), "V3": json.dumps({"changed": [["status", "Active", "Left"]]}),
+                               "V4": "not json"}
+        written = {}
+        self.frappe.db.get_value = lambda dt, name, field: self.store.versions[name]
+        self.frappe.db.set_value = lambda dt, name, field, value, update_modified=True: written.update({name: (json.loads(value), update_modified)})
+        self.assertEqual(self.hr.strip_number_history(), 2)
+        self.assertEqual(written, {"V1": ({"changed": [["designation", "A", "B"]]}, False), "V2": ({"changed": []}, False)})
 
     def test_the_hr_secret_is_returned_only_when_the_key_is_made(self):
         first = self.hr.make_hr_integration_user()

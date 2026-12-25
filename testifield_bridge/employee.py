@@ -372,7 +372,7 @@ def version_without_numbers(doc, method=None):
         return
     if not isinstance(data, dict) or not isinstance(data.get("changed"), list):
         return
-    kept = [c for c in data["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in hr.NUMBER_FIELDS)]
+    kept = [c for c in data["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in hr.HIDDEN_EMPLOYEE_FIELDS)]
     if len(kept) != len(data["changed"]):
         data["changed"] = kept
         doc.data = json.dumps(data)
