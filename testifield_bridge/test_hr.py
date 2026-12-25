@@ -386,8 +386,16 @@ class HrBridge(unittest.TestCase):
         for m in ("frappe.custom", "frappe.custom.doctype", "frappe.custom.doctype.custom_field"):
             sys.modules[m] = types.ModuleType(m)
         sys.modules["frappe.custom.doctype.custom_field.custom_field"] = cf
-        self.frappe.get_meta = lambda dt: types.SimpleNamespace(fields=[types.SimpleNamespace(fieldname="employee")])
+        self.frappe.get_meta = lambda dt: types.SimpleNamespace(fields=[types.SimpleNamespace(fieldname="employee")],
+                                                                has_field=lambda f: f != "ifsc_code")
         self.frappe.db.has_column = lambda dt, col: True
+        self.store.setters, self.store.perms = [], []
+        self.frappe.make_property_setter = lambda d, validate_fields_for_doctype=True: self.store.setters.append(d)
+        self.frappe.clear_cache = lambda doctype=None: None
+        perms = types.ModuleType("frappe.permissions")
+        perms.add_permission = lambda dt, role, permlevel=0, ptype=None: self.store.perms.append(("add", dt, role, permlevel))
+        perms.update_permission_property = lambda dt, role, permlevel, ptype, value: self.store.perms.append((ptype, dt, role, permlevel, value))
+        sys.modules["frappe.permissions"] = perms
         logged = []
         self.frappe.log_error = lambda title, message: logged.append(message)
         def sql(q, *a):
@@ -407,6 +415,20 @@ class HrBridge(unittest.TestCase):
         self.assertNotIn("update", [e[1] for e in self.store.events if e[0] == "sql"])
         with self.assertRaisesRegex(_Throw, "a person must look"):
             self.hr.ensure_hr_custom_fields(strict=True)        # setup_hr: may fail, and says why
+
+    # testifield#281 (Ashish, 25 Dec): the bank, PAN, UAN and ESI fields are HR Manager's alone
+    def test_the_number_fields_are_hr_managers_alone(self):
+        made, _ = self._fields_stub({})
+        self.hr.ensure_hr_custom_fields()
+        new = {f["fieldname"]: f for f in made["Employee"]}
+        for f in ("uan", "esi_no"):
+            self.assertEqual((new[f]["permlevel"], new[f]["read_only"], new[f]["no_copy"]), (1, 1, 1), f)
+        self.assertEqual((new["uan"]["length"], new["esi_no"]["length"]), (12, 10))
+        self.assertEqual([d["fieldname"] for d in self.store.setters], ["bank_name", "bank_ac_no", "pan_number", "uan", "esi_no"],
+                         "every number field the site has, at level 1 (ifsc_code absent here)")
+        self.assertTrue(all(d["property"] == "permlevel" and d["value"] == "1" for d in self.store.setters))
+        self.assertEqual(self.store.perms, [("add", "Employee", "HR Manager", 1), ("read", "Employee", "HR Manager", 1, 1),
+                                            ("write", "Employee", "HR Manager", 1, 1)])
 
     def test_the_hr_secret_is_returned_only_when_the_key_is_made(self):
         first = self.hr.make_hr_integration_user()

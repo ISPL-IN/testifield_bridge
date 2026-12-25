@@ -109,8 +109,42 @@ def extra_fields(doctype):
         return [{"fieldname": "tf_trade", "label": "Trade (Testifield)", "fieldtype": "Data", "length": 140,
                  "insert_after": "tf_user", "read_only": 1, "no_copy": 1},
                 {"fieldname": "tf_category", "label": "Category (Testifield)", "fieldtype": "Data", "length": 140,
-                 "insert_after": "tf_trade", "read_only": 1, "no_copy": 1}]
+                 "insert_after": "tf_trade", "read_only": 1, "no_copy": 1},
+                # the two numbers the site has no field for (testifield#281): set by set_employee_numbers only,
+                # at permission level 1, so HR Manager alone reads them (Ashish, 25 Dec)
+                {"fieldname": "uan", "label": "UAN", "fieldtype": "Data", "length": 12,
+                 "insert_after": "bank_ac_no", "permlevel": 1, "read_only": 1, "no_copy": 1,
+                 "description": "Universal Account Number (EPF), set from Testifield's joining page"},
+                {"fieldname": "esi_no", "label": "ESI number (IP)", "fieldtype": "Data", "length": 10,
+                 "insert_after": "uan", "permlevel": 1, "read_only": 1, "no_copy": 1,
+                 "description": "The employee's ESI Insurance Number (10 digits), set from Testifield's joining page"}]
     return []
+
+
+# the bank, PAN, UAN and ESI fields of an Employee (testifield#281): HR Manager alone reads or writes them
+# (Ashish, 25 Dec), so an HR User, and the employee's own self-service, no longer see them in Desk
+NUMBER_FIELDS = ("bank_name", "bank_ac_no", "ifsc_code", "pan_number", "uan", "esi_no")
+NUMBERS_ROLE = "HR Manager"
+
+
+def ensure_numbers_hr_manager_only():
+    """Each number field the Employee has at permission level 1 (a Property Setter, which also holds over a
+    custom field another app re-syncs), and HR Manager given read and write at that level. Idempotent; run
+    after the custom fields, on setup and after every migrate. Returns the fields so set."""
+    from frappe.permissions import add_permission, update_permission_property
+    meta = frappe.get_meta("Employee")
+    done = []
+    for f in NUMBER_FIELDS:
+        if not meta.has_field(f):
+            continue
+        frappe.make_property_setter({"doctype": "Employee", "fieldname": f, "property": "permlevel",
+                                     "value": "1", "property_type": "Int"}, validate_fields_for_doctype=False)
+        done.append(f)
+    add_permission("Employee", NUMBERS_ROLE, 1)
+    for ptype in ("read", "write"):
+        update_permission_property("Employee", NUMBERS_ROLE, 1, ptype, 1)
+    frappe.clear_cache(doctype="Employee")
+    return done
 
 
 def ensure_hr_custom_fields(strict=False):
@@ -163,6 +197,8 @@ def ensure_hr_custom_fields(strict=False):
         frappe.log_error(title="testifield_bridge: tf_ref left not unique", message=str(shared))
     if "Leave Application" in fields:
         backfill_leave_employee_ref()
+    if "Employee" in fields:
+        ensure_numbers_hr_manager_only()
     return sorted(fields)
 
 
