@@ -257,3 +257,143 @@ def employee_ready(tf_ref):
     return {"employee": name,
             "gender": bool(str(getattr(row, "gender", None) or "").strip()),
             "date_of_birth": bool(str(getattr(row, "date_of_birth", None) or "").strip())}
+
+
+# ---- the direct path for bank, PAN, UAN and ESI numbers (testifield#281; finance-core-bridge.md, The Employee
+# sync, 3). The numbers arrive in a POST body from the person's own joining page and rest only on the Employee.
+
+# each number's form, checked before anything else can raise a message holding it; the kind a refusal names
+NUMBER_FORMS = {
+    "bank_ac_no": (re.compile(r"[0-9]{9,18}", re.ASCII), "the account number"),
+    "ifsc_code": (re.compile(r"[A-Z]{4}0[A-Z0-9]{6}", re.ASCII), "the IFSC"),
+    "pan_number": (re.compile(r"[A-Z]{5}[0-9]{4}[A-Z]", re.ASCII), "the PAN"),
+    "uan": (re.compile(r"[0-9]{12}", re.ASCII), "the UAN"),
+    # the employee's Insurance Number, exactly 10 digits; 17 is the employer's ESIC code, never an Employee's (hr, 30 Nov)
+    "esi_no": (re.compile(r"[0-9]{10}", re.ASCII), "the ESI number"),
+}
+KINDS = {"bank_name": "bank name", "bank_ac_no": "account", "ifsc_code": "IFSC", "pan_number": "PAN", "uan": "UAN",
+         "esi_no": "ESI number"}
+
+
+def _number(key, value):
+    """The number as it is written, or a refusal naming its kind only, never the value."""
+    if key == "bank_name":
+        v = value.strip()
+        if not v or len(v) > 140 or any(hr.unsafe_char(c) for c in v) or not any(hr.visible(c) for c in v):
+            frappe.throw(_("the bank name is not in its form"))
+        return v
+    pattern, kind = NUMBER_FORMS[key]
+    v = value.strip().upper() if key in ("ifsc_code", "pan_number") else value.strip()
+    if not pattern.fullmatch(v):
+        frappe.throw(_("{0} is not in its form").format(kind))
+    return v
+
+
+@frappe.whitelist(methods=["POST"])     # the numbers ride in the body only, never in a URL a web server logs
+def set_employee_numbers(employee=None, tf_ref=None, tf_user=None, numbers=None):
+    """Write any of bank_name, bank_ac_no, ifsc_code, pan_number, uan and esi_no on the Employee carrying tf_ref
+    (testifield#281). testifield-hr only, under the Employee's lock, on an Employee it may read and write at the
+    numbers' permission level. Each value's form is checked first and a refusal names the kind only. Written
+    with set_value, so no Version row holds a number, and one Info comment names the kinds, the last four of
+    each number and who; it returns the keys set, never a value.
+
+    Every argument defaults to None, so a call missing one is this method's own refusal, never Frappe's
+    TypeError (a 500, whose error snapshot would keep the request). Anything else that fails inside (a lock
+    timeout, a deadlock, the database) is rolled back and refused by its class alone, raised outside the
+    handler, so no traceback, chained exception or Error Log row carries a number (PR 34 review)."""
+    failed = None
+    try:
+        return _set_employee_numbers(employee, tf_ref, tf_user, numbers)
+    except (frappe.ValidationError, frappe.PermissionError):
+        # the method's own refusals and its helpers' (an id or a kind, never a value), and Frappe's
+        # DoesNotExistError (a doctype and an id); nothing on this path raises one holding a value (PR 34 review)
+        raise
+    except Exception as e:
+        failed = type(e).__name__
+    frappe.db.rollback()
+    frappe.throw(_("the numbers could not be written ({0}); nothing written").format(failed))
+
+
+def _set_employee_numbers(employee, tf_ref, tf_user, numbers):
+    hr._caller_is_hr_user()
+    hr._ref(employee, "employee")
+    _tf_ref(tf_ref)
+    _tf_user(tf_user)
+    if isinstance(numbers, str):
+        try:
+            numbers = json.loads(numbers)
+        except ValueError:
+            numbers = None
+    if not isinstance(numbers, dict) or not numbers:
+        frappe.throw(_("numbers must be an object of one to six text values"))
+    if not set(numbers) <= set(hr.NUMBER_FIELDS):
+        frappe.throw(_("numbers takes only bank_name, bank_ac_no, ifsc_code, pan_number, uan and esi_no ({0} other keys)")
+                     .format(len(set(numbers) - set(hr.NUMBER_FIELDS))))
+    values = {}
+    for key in hr.NUMBER_FIELDS:            # a fixed order, so the first refusal is the same on every try
+        if key in numbers:
+            if not isinstance(numbers[key], str):
+                frappe.throw(_("the {0} must be text").format(KINDS[key]))
+            values[key] = _number(key, numbers[key])
+    lock = _tf_lock(tf_ref)
+    try:
+        _one_by_tf_ref(tf_ref)
+        if frappe.db.get_value("Employee", employee, "tf_ref") != tf_ref:
+            frappe.throw(_("Employee {0} does not carry tf_ref {1}; nothing written").format(employee, tf_ref))
+        hr._readable("Employee", employee, "employee")
+        if not frappe.has_permission("Employee", "write", doc=employee, user=hr.HR_USER):
+            frappe.throw(_("{0} may not change Employee {1}").format(hr.HR_USER, employee), frappe.PermissionError)
+        # the numbers sit at permission level 1 (hr.ensure_numbers_hr_manager_only): set_value goes past it, so the
+        # caller must hold that level itself
+        if 1 not in frappe.get_meta("Employee").get_permlevel_access("write", user=hr.HR_USER):
+            frappe.throw(_("{0} may not write the numbers' level on Employee").format(hr.HR_USER), frappe.PermissionError)
+        missing = [k for k in values if not frappe.get_meta("Employee").has_field(k)]
+        if missing:
+            frappe.throw(_("Employee has no field for {0} on this site; run the bridge's HR set-up").format(missing))
+        frappe.db.get_value("Employee", employee, "name", for_update=True)
+        said = ", ".join(KINDS[k] if k == "bank_name" else f"{KINDS[k]} ending {values[k][-4:]}" for k in values)
+        # set_value, never a save: no Version row keeps the old or the new number, no hook or webhook runs; a
+        # failure here is refused by its class by the caller above
+        frappe.db.set_value("Employee", employee, values, update_modified=True)
+        frappe.get_doc("Employee", employee).add_comment("Info", f"set by Testifield ({said}) by {tf_user}")
+        frappe.db.commit()
+    finally:
+        frappe.db.sql("select release_lock(%s)", lock)
+    return {"set": list(values)}
+
+
+def version_without_numbers(doc, method=None):
+    """before_insert on Version (testifield#281, PR 34 review): a Desk edit of an Employee's bank, PAN, UAN or ESI
+    field, or of a Salary Slip's bank copies, writes its Version row without those fields' old and new values,
+    which docinfo would otherwise send to anyone who may read the document, whatever the fields' level."""
+    hidden = hr.HIDDEN_BY_DOCTYPE.get(doc.get("ref_doctype"))
+    if not hidden or not doc.get("data"):
+        return
+    try:
+        data = json.loads(doc.data)
+    except (TypeError, ValueError):
+        return
+    if not isinstance(data, dict) or not isinstance(data.get("changed"), list):
+        return
+    kept = [c for c in data["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in hidden)]
+    if len(kept) != len(data["changed"]):
+        data["changed"] = kept
+        doc.data = json.dumps(data)
+
+
+def slip_bank_from_employee(doc, method=None):
+    """on_update and on_submit of Salary Slip (testifield#281, PR 34 review): the slip's bank name and account
+    number are at permission level 1 (Ashish, 25 Dec), so Frappe blanks them on a save by anyone without write at
+    that level, a Payroll Entry's run included. They are copied again from the Employee, as their fetch would
+    have, so the bank remittance always has the account. Written with set_value, so no Version row holds them."""
+    if not doc.get("employee"):
+        return
+    row = frappe.db.get_value("Employee", doc.employee, ["bank_name", "bank_ac_no"], as_dict=True)
+    if not row:
+        return
+    want = {"bank_name": row.bank_name or None, "bank_account_no": row.bank_ac_no or None}
+    if all((doc.get(k) or None) == v for k, v in want.items()):
+        return
+    frappe.db.set_value("Salary Slip", doc.name, want, update_modified=False)
+    for k, v in want.items():
+        doc.set(k, v)

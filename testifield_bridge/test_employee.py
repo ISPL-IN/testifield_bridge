@@ -23,7 +23,7 @@ def _stub():
     f._ = lambda s: s
     f.whitelist = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda fn: fn))
     def throw(msg, exc=None):
-        raise (exc or _Throw)(msg)
+        raise (exc or f.ValidationError)(msg)        # as frappe.throw: a ValidationError by default
     f.throw = throw
     f.session = types.SimpleNamespace(user="testifield-hr@erp.internal")
     store = types.SimpleNamespace(comments=[], rows={}, locks=[], commits=0, rollbacks=0, unreadable=set(), unwritable=set(), inserted=[], saved=[], set_values=[],
@@ -409,7 +409,7 @@ class Employee(unittest.TestCase):
     def test_employee_carries_the_trade_and_category_fields_read_only(self):
         hr = importlib.import_module("testifield_bridge.hr")
         fields = {f["fieldname"]: f for f in hr.extra_fields("Employee")}
-        self.assertEqual(sorted(fields), ["tf_category", "tf_trade"])
+        self.assertEqual(sorted(fields), ["esi_no", "tf_category", "tf_trade", "uan"], "and #281's two number fields")
         self.assertTrue(all(f["fieldtype"] == "Data" and f["read_only"] == 1 for f in fields.values()))
 
 
@@ -584,3 +584,152 @@ class Followups(unittest.TestCase):
                 self.e.employee_ready(bad)
             with self.assertRaises(_Throw):
                 self.upsert(tf_ref=bad)
+
+
+GOOD = {"bank_name": "State Bank of India", "bank_ac_no": "123456789012", "ifsc_code": "sbin0001234",
+        "pan_number": "abcde1234f", "uan": "100200300400", "esi_no": "3112345678"}
+
+
+@unittest.skipIf(REAL, "runs without a site")
+class Numbers(unittest.TestCase):
+    """testifield#281: the bank, PAN, UAN and ESI numbers, written on the Employee only, never echoed."""
+    def setUp(self):
+        self.f, self.store = _stub()
+        import testifield_bridge
+        for m in ("employee", "recruitment", "hr"):
+            sys.modules.pop("testifield_bridge." + m, None)
+            if hasattr(testifield_bridge, m):
+                delattr(testifield_bridge, m)
+        self.e = importlib.import_module("testifield_bridge.employee")
+        self.store.rows["HR-EMP-00007"] = {"tf_ref": REF}
+        self.store.levels = [0, 1]
+        meta = self.f.get_meta("Employee")
+        self.f.get_meta = lambda dt: types.SimpleNamespace(fields=meta.fields, get_field=meta.get_field, has_field=lambda f: True,
+                                                           get_permlevel_access=lambda ptype, user=None: self.store.levels)
+
+    def ask(self, numbers=None, **k):
+        a = dict(employee="HR-EMP-00007", tf_ref=REF, tf_user="person:52", numbers=dict(GOOD) if numbers is None else numbers)
+        a.update(k)
+        return self.e.set_employee_numbers(**a)
+
+    def refused(self, numbers=None, **k):
+        with self.assertRaises(_Throw) as c:
+            self.ask(numbers, **k)
+        return str(c.exception)
+
+    def test_the_six_are_written_once_and_only_their_keys_come_back(self):
+        self.assertEqual(self.ask(), {"set": ["bank_name", "bank_ac_no", "ifsc_code", "pan_number", "uan", "esi_no"]})
+        (name, written), = self.store.set_values
+        self.assertEqual(written, {**GOOD, "ifsc_code": "SBIN0001234", "pan_number": "ABCDE1234F"})
+        (_n, kind, text), = self.store.comments
+        self.assertEqual(kind, "Info")
+        self.assertEqual(text, "set by Testifield (bank name, account ending 9012, IFSC ending 1234, PAN ending 234F, "
+                               "UAN ending 0400, ESI number ending 5678) by person:52")
+        self.assertEqual(self.store.commits, 1)
+        self.assertEqual(self.store.locks[-1], "release_lock")
+
+    def test_no_comment_or_answer_holds_a_whole_number(self):
+        out = repr(self.ask())
+        for v in ("123456789012", "SBIN0001234", "ABCDE1234F", "100200300400", "3112345678"):
+            self.assertNotIn(v, out)
+            self.assertNotIn(v, self.store.comments[0][2])
+
+    def test_a_number_out_of_its_form_is_refused_by_kind_writing_nothing(self):
+        for key, bad, kind in (("pan_number", "ABCD12345F", "the PAN"), ("ifsc_code", "SBIN1001234", "the IFSC"),
+                               ("uan", "10020030040", "the UAN"), ("esi_no", "31123456781234567", "the ESI number"),
+                               ("esi_no", "311234567", "the ESI number"), ("bank_ac_no", "12345678", "the account number"),
+                               ("bank_ac_no", "1234 5678 9012", "the account number"), ("uan", "１００２００３００４００", "the UAN"),
+                               ("bank_name", "  ", "the bank name"), ("bank_name", "Bank<script>", "the bank name")):
+            msg = self.refused({key: bad})
+            self.assertIn(kind, msg, key)
+            if bad.strip():
+                self.assertNotIn(bad.strip(), msg, f"{key}: the value never in the refusal")
+        self.assertEqual((self.store.set_values, self.store.comments), ([], []))
+
+    def test_only_the_six_keys_and_text_values(self):
+        msg = self.refused({"pan_number": "ABCDE1234F", "salary": "90000"})
+        self.assertNotIn("salary", msg)
+        self.assertNotIn("90000", msg)
+        for bad in ({}, [], "not json", {"uan": 100200300400}):
+            self.refused(bad)
+        self.assertEqual(self.store.set_values, [])
+
+    def test_a_wrong_tf_ref_writes_nothing(self):
+        self.assertIn("does not carry", self.refused(tf_ref="worker:42"))
+        self.assertEqual(self.store.set_values, [])
+        self.assertEqual(self.store.locks[-1], "release_lock")
+
+    def test_only_testifield_hr_with_the_numbers_level(self):
+        self.store.levels = [0]
+        with self.assertRaises(self.f.PermissionError):
+            self.ask()
+        self.store.levels = [0, 1]
+        self.store.unwritable.add("HR-EMP-00007")
+        with self.assertRaises(self.f.PermissionError):
+            self.ask()
+        self.f.session.user = "hr.user@example.com"
+        with self.assertRaises(self.f.PermissionError):
+            self.ask()
+        self.assertEqual(self.store.set_values, [])
+
+    def test_a_lock_timeout_or_a_missing_argument_is_refused_by_class_never_a_500(self):
+        real = self.f.db.get_value
+        def slow(dt, filters, fields, as_dict=False, for_update=False):
+            if for_update:
+                raise TimeoutError(f"Lock wait timeout exceeded while writing {GOOD['pan_number']}")
+            return real(dt, filters, fields, as_dict, for_update)
+        self.f.db.get_value = slow
+        msg = self.refused()
+        self.assertIn("TimeoutError", msg)
+        self.assertNotIn("ABCDE1234F", msg)
+        with self.assertRaises(self.f.ValidationError) as c:
+            self.ask()
+        self.assertIsNone(c.exception.__context__, "raised outside the handler: no chained exception carries a number")
+        self.assertEqual(self.store.locks[-1], "release_lock")
+        self.f.db.get_value = real
+        self.assertIn("tf_user", self.refused(tf_user=None))
+
+    def test_a_desk_edits_version_row_keeps_no_number(self):
+        import json
+        v = types.SimpleNamespace(ref_doctype="Employee", data=json.dumps({"changed": [["pan_number", "OLDPN1234X", "ABCDE1234F"],
+                                  ["designation", "Lineman", "Foreman"], ["uan", "1", "2"]]}))
+        v.get = lambda k: getattr(v, k, None)
+        self.e.version_without_numbers(v)
+        self.assertEqual(json.loads(v.data)["changed"], [["designation", "Lineman", "Foreman"]])
+        other = types.SimpleNamespace(ref_doctype="Customer", data='{"changed": [["pan_number", "a", "b"]]}')
+        other.get = lambda k: getattr(other, k, None)
+        self.e.version_without_numbers(other)
+        self.assertIn("pan_number", other.data, "only an Employee's Version row is touched")
+
+    # PR 34 review: Frappe blanks the slip's level-1 bank copies on a save by anyone without that level; they come back
+    def test_a_slips_bank_copies_are_filled_again_from_the_employee(self):
+        self.store.rows["HR-EMP-00007"].update(bank_name="State Bank of India", bank_ac_no="123456789012")
+        written = []
+        self.f.db.set_value = lambda dt, name, values, update_modified=True: written.append((dt, name, values, update_modified))
+        slip = types.SimpleNamespace(name="Sal Slip/HR-EMP-00007/00001", employee="HR-EMP-00007", bank_name=None, bank_account_no=None)
+        slip.get = lambda k: getattr(slip, k, None)
+        slip.set = lambda k, v: setattr(slip, k, v)
+        self.e.slip_bank_from_employee(slip)
+        self.assertEqual(written, [("Salary Slip", slip.name, {"bank_name": "State Bank of India", "bank_account_no": "123456789012"}, False)])
+        self.assertEqual(slip.bank_account_no, "123456789012")
+        self.e.slip_bank_from_employee(slip)
+        self.assertEqual(len(written), 1, "already right: nothing written")
+
+    def test_a_slips_version_row_keeps_no_bank_copy(self):
+        import json
+        v = types.SimpleNamespace(ref_doctype="Salary Slip", data=json.dumps({"changed": [["bank_account_no", "1", "2"], ["net_pay", 1, 2]]}))
+        v.get = lambda k: getattr(v, k, None)
+        self.e.version_without_numbers(v)
+        self.assertEqual(json.loads(v.data)["changed"], [["net_pay", 1, 2]])
+        d = types.SimpleNamespace(ref_doctype="Employee", data={"changed": []})
+        d.get = lambda k: getattr(d, k, None)
+        self.e.version_without_numbers(d)      # data that is not a string never breaks the save
+
+    def test_a_database_error_goes_back_as_its_class_only(self):
+        def boom(dt, name, values, update_modified=True):
+            raise ValueError(f"Data too long for column 'pan_number' value {values['pan_number']}")
+        self.f.db.set_value = boom
+        msg = self.refused()
+        self.assertIn("ValueError", msg)
+        self.assertNotIn("ABCDE1234F", msg)
+        self.assertEqual((self.store.rollbacks, self.store.commits), (1, 0))

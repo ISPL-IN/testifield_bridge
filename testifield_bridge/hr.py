@@ -75,6 +75,7 @@ def setup_hr(sandbox=0):
         return {"hrms": False}
     out = {"hrms": True}
     out["fields"] = ensure_hr_custom_fields(strict=True)
+    out["number_history_rows_stripped"] = strip_number_history()
     out["settings"] = ensure_hr_settings()
     frappe.db.commit()      # the fields and the settings stand, whatever a fixture below does
     if int(sandbox or 0) == 1:
@@ -109,8 +110,95 @@ def extra_fields(doctype):
         return [{"fieldname": "tf_trade", "label": "Trade (Testifield)", "fieldtype": "Data", "length": 140,
                  "insert_after": "tf_user", "read_only": 1, "no_copy": 1},
                 {"fieldname": "tf_category", "label": "Category (Testifield)", "fieldtype": "Data", "length": 140,
-                 "insert_after": "tf_trade", "read_only": 1, "no_copy": 1}]
+                 "insert_after": "tf_trade", "read_only": 1, "no_copy": 1},
+                # the two numbers the site has no field for (testifield#281): set by set_employee_numbers only,
+                # at permission level 1, so HR Manager alone reads them (Ashish, 25 Dec)
+                {"fieldname": "uan", "label": "UAN", "fieldtype": "Data", "length": 12,
+                 "insert_after": "bank_ac_no", "permlevel": 1, "read_only": 1, "no_copy": 1,
+                 "description": "Universal Account Number (EPF), set from Testifield's joining page"},
+                {"fieldname": "esi_no", "label": "ESI number (IP)", "fieldtype": "Data", "length": 10,
+                 "insert_after": "uan", "permlevel": 1, "read_only": 1, "no_copy": 1,
+                 "description": "The employee's ESI Insurance Number (10 digits), set from Testifield's joining page"}]
     return []
+
+
+# the bank, PAN, UAN and ESI fields of an Employee (testifield#281): HR Manager alone reads or writes them
+# (Ashish, 25 Dec), so an HR User, and the employee's own self-service, no longer see them in Desk
+NUMBER_FIELDS = ("bank_name", "bank_ac_no", "ifsc_code", "pan_number", "uan", "esi_no")
+# hidden as well, though Testifield never writes them (Ashish, 25 Dec): the PF member number and the IBAN
+HIDDEN_EMPLOYEE_FIELDS = NUMBER_FIELDS + ("provident_fund_account", "iban")
+# the Salary Slip's copies of the Employee's bank name and account number (fetch_from), hidden the same way
+HIDDEN_SLIP_FIELDS = ("bank_name", "bank_account_no")
+HIDDEN_BY_DOCTYPE = {"Employee": HIDDEN_EMPLOYEE_FIELDS, "Salary Slip": HIDDEN_SLIP_FIELDS}
+NUMBERS_ROLE = "HR Manager"
+
+
+def ensure_numbers_hr_manager_only():
+    """Each number field the Employee has at permission level 1 (a Property Setter, which also holds over a
+    custom field another app re-syncs), and HR Manager given read and write at that level. Idempotent; run
+    after the custom fields, on setup and after every migrate. Returns the fields so set."""
+    from frappe.permissions import add_permission, update_permission_property
+    done = []
+    for doctype, names, ptypes in (("Employee", HIDDEN_EMPLOYEE_FIELDS, ("read", "write")),
+                                   ("Salary Slip", HIDDEN_SLIP_FIELDS, ("read",))):
+        if not frappe.db.exists("DocType", doctype):
+            continue
+        meta = frappe.get_meta(doctype)
+        for f in names:
+            if not meta.has_field(f):
+                continue
+            frappe.make_property_setter({"doctype": doctype, "fieldname": f, "property": "permlevel",
+                                         "value": "1", "property_type": "Int"}, validate_fields_for_doctype=False)
+            done.append(f"{doctype}.{f}")
+        add_permission(doctype, NUMBERS_ROLE, 1)
+        for ptype in ptypes:
+            update_permission_property(doctype, NUMBERS_ROLE, 1, ptype, 1)
+        frappe.clear_cache(doctype=doctype)
+        others = numbers_other_roles(doctype)
+        if others:
+            # another role holding the numbers' level would read them all: a person removes it (PR 34 review)
+            frappe.throw(_("{0} permission level 1 is also given to {1}: a person removes it, so the numbers are HR Manager's alone")
+                         .format(doctype, others))
+    return done
+
+
+def numbers_other_roles(doctype="Employee"):
+    """Roles other than HR Manager that may read the doctype's permission level 1 or above, by the site's rules."""
+    table = "Custom DocPerm" if frappe.db.exists("Custom DocPerm", {"parent": doctype}) else "DocPerm"
+    rows = frappe.get_all(table, filters={"parent": doctype, "permlevel": [">=", 1], "read": 1}, fields=["role"])
+    return sorted({r["role"] for r in rows} - {NUMBERS_ROLE})
+
+
+def strip_number_history():
+    """Once, and harmless again (testifield#281, Ashish 25 Dec): an Employee's Version rows written before 0.1.38 lose
+    the old and new values of the hidden number fields; every other change they record stays. Returns how many rows
+    changed, never a value."""
+    import json
+    touched = 0
+    for doctype, hidden in HIDDEN_BY_DOCTYPE.items():
+        touched += _strip_history(doctype, hidden, json)
+    return touched
+
+
+def _strip_history(doctype, hidden, json):
+    names = [r["name"] for r in frappe.get_all("Version", filters={"ref_doctype": doctype},
+                                                or_filters=[["data", "like", f"%{f}%"] for f in hidden],
+                                                fields=["name"])]
+    touched = 0
+    for name in names:
+        data = frappe.db.get_value("Version", name, "data")
+        try:
+            d = json.loads(data or "")
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or not isinstance(d.get("changed"), list):
+            continue
+        kept = [c for c in d["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in hidden)]
+        if len(kept) != len(d["changed"]):
+            d["changed"] = kept
+            frappe.db.set_value("Version", name, "data", json.dumps(d), update_modified=False)
+            touched += 1
+    return touched
 
 
 def ensure_hr_custom_fields(strict=False):
@@ -163,6 +251,15 @@ def ensure_hr_custom_fields(strict=False):
         frappe.log_error(title="testifield_bridge: tf_ref left not unique", message=str(shared))
     if "Leave Application" in fields:
         backfill_leave_employee_ref()
+    if "Employee" in fields:
+        try:
+            ensure_numbers_hr_manager_only()
+        except Exception as e:
+            # after_migrate never stops a site's upgrade: the class is logged and the HR set-up (strict) fails
+            if strict:
+                raise
+            # the class and the text: a doctype and role names, never a value (PR 34 review)
+            frappe.log_error(title="testifield_bridge: numbers not set to HR Manager only", message=f"{type(e).__name__}: {str(e)[:300]}")
     return sorted(fields)
 
 

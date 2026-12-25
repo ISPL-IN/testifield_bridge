@@ -117,8 +117,11 @@ def _stub_frappe():
     f.db = types.SimpleNamespace(exists=exists, get_value=get_value, commit=lambda: store.events.append(("commit",)),
                                  rollback=lambda: store.rolled_back.append(True),
                                  sql=lambda q, *a: store.events.append(("sql", q.split("(")[0])) or [[1]])
-    f.get_all = lambda table, filters, fields: [types.SimpleNamespace(role=r) for (t, p, r, sub) in store.perms
-                                                if t == table and p == filters["parent"] and sub == filters.get("submit", sub)]
+    store.versions = {}      # name -> data, an Employee's Version rows
+    f.get_all = lambda table, filters, fields, or_filters=None: (
+        [{"name": n} for n in store.versions if filters.get("ref_doctype") == "Employee"] if table == "Version" else
+        [types.SimpleNamespace(role=r) for (t, p, r, sub) in store.perms
+         if t == table and p == filters["parent"] and sub == filters.get("submit", sub)])
     f.has_permission = lambda dt, ptype, doc=None, user=None: doc in store.readable_employees if dt == "Employee" else doc not in store.unreadable
     pw = types.ModuleType("frappe.utils.password")
     pw.get_decrypted_password = lambda *a, **k: "SECRET"
@@ -386,8 +389,18 @@ class HrBridge(unittest.TestCase):
         for m in ("frappe.custom", "frappe.custom.doctype", "frappe.custom.doctype.custom_field"):
             sys.modules[m] = types.ModuleType(m)
         sys.modules["frappe.custom.doctype.custom_field.custom_field"] = cf
-        self.frappe.get_meta = lambda dt: types.SimpleNamespace(fields=[types.SimpleNamespace(fieldname="employee")])
+        self.frappe.get_meta = lambda dt: types.SimpleNamespace(fields=[types.SimpleNamespace(fieldname="employee")],
+                                                                has_field=lambda f: f != "ifsc_code")
         self.frappe.db.has_column = lambda dt, col: True
+        self.store.setters, self.store.perms = [], []
+        self.frappe.make_property_setter = lambda d, validate_fields_for_doctype=True: self.store.setters.append(d)
+        self.frappe.clear_cache = lambda doctype=None: None
+        perms = types.ModuleType("frappe.permissions")
+        perms.add_permission = lambda dt, role, permlevel=0, ptype=None: self.store.perms.append(("add", dt, role, permlevel))
+        perms.update_permission_property = lambda dt, role, permlevel, ptype, value: self.store.perms.append((ptype, dt, role, permlevel, value))
+        sys.modules["frappe.permissions"] = perms
+        self.store.level1_roles = ["HR Manager"]
+        self.frappe.db.exists = (lambda orig: lambda dt, *a, **k: True if dt in ("Custom DocPerm", "DocType") else orig(dt, *a, **k))(self.frappe.db.exists)
         logged = []
         self.frappe.log_error = lambda title, message: logged.append(message)
         def sql(q, *a):
@@ -395,7 +408,7 @@ class HrBridge(unittest.TestCase):
             dt = q.split("`tab")[1].split("`")[0]
             return [[shared_counts.get(dt, (0, 0))[0 if "having" in q else 1]]]
         self.frappe.db.sql = sql
-        self.frappe.get_all = lambda *a, **k: []
+        self.frappe.get_all = lambda dt, *a, **k: [{"role": r} for r in self.store.level1_roles] if dt in ("Custom DocPerm", "DocPerm") else []
         return made, logged
 
     def test_tf_ref_is_unique_where_no_records_share_one_and_nothing_is_rewritten(self):
@@ -407,6 +420,46 @@ class HrBridge(unittest.TestCase):
         self.assertNotIn("update", [e[1] for e in self.store.events if e[0] == "sql"])
         with self.assertRaisesRegex(_Throw, "a person must look"):
             self.hr.ensure_hr_custom_fields(strict=True)        # setup_hr: may fail, and says why
+
+    # testifield#281 (Ashish, 25 Dec): the bank, PAN, UAN and ESI fields are HR Manager's alone
+    def test_the_number_fields_are_hr_managers_alone(self):
+        made, _ = self._fields_stub({})
+        self.hr.ensure_hr_custom_fields()
+        new = {f["fieldname"]: f for f in made["Employee"]}
+        for f in ("uan", "esi_no"):
+            self.assertEqual((new[f]["permlevel"], new[f]["read_only"], new[f]["no_copy"]), (1, 1, 1), f)
+        self.assertEqual((new["uan"]["length"], new["esi_no"]["length"]), (12, 10))
+        self.assertEqual([(d["doctype"], d["fieldname"]) for d in self.store.setters],
+                         [("Employee", f) for f in ("bank_name", "bank_ac_no", "pan_number", "uan", "esi_no", "provident_fund_account", "iban")]
+                         + [("Salary Slip", "bank_name"), ("Salary Slip", "bank_account_no")],
+                         "every number field the site has, at level 1 (ifsc_code absent here); the PF account and IBAN too, "
+                         "and the slip's copies (Ashish, 25 Dec)")
+        self.assertTrue(all(d["property"] == "permlevel" and d["value"] == "1" for d in self.store.setters))
+        self.assertEqual(self.store.perms, [("add", "Employee", "HR Manager", 1), ("read", "Employee", "HR Manager", 1, 1),
+                                            ("write", "Employee", "HR Manager", 1, 1),
+                                            ("add", "Salary Slip", "HR Manager", 1), ("read", "Salary Slip", "HR Manager", 1, 1)])
+
+    # PR 34 review: another role holding the numbers' level stops the HR set-up, and never an upgrade
+    def test_another_role_at_the_numbers_level_is_refused_on_setup_logged_on_migrate(self):
+        made, logged = self._fields_stub({})
+        self.store.level1_roles = ["HR Manager", "HR User"]
+        with self.assertRaisesRegex(_Throw, "HR User"):
+            self.hr.ensure_hr_custom_fields(strict=True)
+        self.hr.ensure_hr_custom_fields()
+        self.assertTrue(logged and logged[-1].startswith("_Throw: Employee") and "HR User" in logged[-1],
+                        "after_migrate logs the class, the doctype and the role, and goes on")
+
+    # Ashish, 25 Dec: an Employee's history written before 0.1.38 loses the numbers' values, nothing else
+    def test_old_history_loses_the_numbers_and_nothing_else(self):
+        import json
+        self.store.versions = {"V1": json.dumps({"changed": [["pan_number", "OLDPN1234X", "ABCDE1234F"], ["designation", "A", "B"]]}),
+                               "V2": json.dumps({"changed": [["iban", "x", "y"]]}), "V3": json.dumps({"changed": [["status", "Active", "Left"]]}),
+                               "V4": "not json"}
+        written = {}
+        self.frappe.db.get_value = lambda dt, name, field: self.store.versions[name]
+        self.frappe.db.set_value = lambda dt, name, field, value, update_modified=True: written.update({name: (json.loads(value), update_modified)})
+        self.assertEqual(self.hr.strip_number_history(), 2)
+        self.assertEqual(written, {"V1": ({"changed": [["designation", "A", "B"]]}, False), "V2": ({"changed": []}, False)})
 
     def test_the_hr_secret_is_returned_only_when_the_key_is_made(self):
         first = self.hr.make_hr_integration_user()
