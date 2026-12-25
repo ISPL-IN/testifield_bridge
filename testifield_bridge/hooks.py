@@ -40,6 +40,11 @@ doc_events = {
     "Version": {
         "before_insert": "testifield_bridge.employee.version_without_numbers",
     },
+    # testifield#281: the slip's bank copies, hidden at level 1, are filled again from the Employee after a save
+    "Salary Slip": {
+        "on_update": "testifield_bridge.employee.slip_bank_from_employee",
+        "on_submit": "testifield_bridge.employee.slip_bank_from_employee",
+    },
     "Leave Application": {
         "before_submit": "testifield_bridge.attendance.leave_guard",
         "before_cancel": "testifield_bridge.attendance.leave_guard",

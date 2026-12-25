@@ -701,6 +701,30 @@ class Numbers(unittest.TestCase):
         self.e.version_without_numbers(other)
         self.assertIn("pan_number", other.data, "only an Employee's Version row is touched")
 
+    # PR 34 review: Frappe blanks the slip's level-1 bank copies on a save by anyone without that level; they come back
+    def test_a_slips_bank_copies_are_filled_again_from_the_employee(self):
+        self.store.rows["HR-EMP-00007"].update(bank_name="State Bank of India", bank_ac_no="123456789012")
+        written = []
+        self.f.db.set_value = lambda dt, name, values, update_modified=True: written.append((dt, name, values, update_modified))
+        slip = types.SimpleNamespace(name="Sal Slip/HR-EMP-00007/00001", employee="HR-EMP-00007", bank_name=None, bank_account_no=None)
+        slip.get = lambda k: getattr(slip, k, None)
+        slip.set = lambda k, v: setattr(slip, k, v)
+        self.e.slip_bank_from_employee(slip)
+        self.assertEqual(written, [("Salary Slip", slip.name, {"bank_name": "State Bank of India", "bank_account_no": "123456789012"}, False)])
+        self.assertEqual(slip.bank_account_no, "123456789012")
+        self.e.slip_bank_from_employee(slip)
+        self.assertEqual(len(written), 1, "already right: nothing written")
+
+    def test_a_slips_version_row_keeps_no_bank_copy(self):
+        import json
+        v = types.SimpleNamespace(ref_doctype="Salary Slip", data=json.dumps({"changed": [["bank_account_no", "1", "2"], ["net_pay", 1, 2]]}))
+        v.get = lambda k: getattr(v, k, None)
+        self.e.version_without_numbers(v)
+        self.assertEqual(json.loads(v.data)["changed"], [["net_pay", 1, 2]])
+        d = types.SimpleNamespace(ref_doctype="Employee", data={"changed": []})
+        d.get = lambda k: getattr(d, k, None)
+        self.e.version_without_numbers(d)      # data that is not a string never breaks the save
+
     def test_a_database_error_goes_back_as_its_class_only(self):
         def boom(dt, name, values, update_modified=True):
             raise ValueError(f"Data too long for column 'pan_number' value {values['pan_number']}")

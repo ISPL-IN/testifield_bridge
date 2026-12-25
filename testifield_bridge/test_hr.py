@@ -119,7 +119,7 @@ def _stub_frappe():
                                  sql=lambda q, *a: store.events.append(("sql", q.split("(")[0])) or [[1]])
     store.versions = {}      # name -> data, an Employee's Version rows
     f.get_all = lambda table, filters, fields, or_filters=None: (
-        [{"name": n} for n in store.versions] if table == "Version" else
+        [{"name": n} for n in store.versions if filters.get("ref_doctype") == "Employee"] if table == "Version" else
         [types.SimpleNamespace(role=r) for (t, p, r, sub) in store.perms
          if t == table and p == filters["parent"] and sub == filters.get("submit", sub)])
     f.has_permission = lambda dt, ptype, doc=None, user=None: doc in store.readable_employees if dt == "Employee" else doc not in store.unreadable
@@ -446,7 +446,8 @@ class HrBridge(unittest.TestCase):
         with self.assertRaisesRegex(_Throw, "HR User"):
             self.hr.ensure_hr_custom_fields(strict=True)
         self.hr.ensure_hr_custom_fields()
-        self.assertIn(("_Throw",), [(m,) for m in logged] or [(None,)], "after_migrate logs the class and goes on")
+        self.assertTrue(logged and logged[-1].startswith("_Throw: Employee") and "HR User" in logged[-1],
+                        "after_migrate logs the class, the doctype and the role, and goes on")
 
     # Ashish, 25 Dec: an Employee's history written before 0.1.38 loses the numbers' values, nothing else
     def test_old_history_loses_the_numbers_and_nothing_else(self):

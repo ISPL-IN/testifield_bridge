@@ -305,7 +305,9 @@ def set_employee_numbers(employee=None, tf_ref=None, tf_user=None, numbers=None)
     try:
         return _set_employee_numbers(employee, tf_ref, tf_user, numbers)
     except (frappe.ValidationError, frappe.PermissionError):
-        raise           # this method's own refusals, which name an id or a kind, never a value
+        # the method's own refusals and its helpers' (an id or a kind, never a value), and Frappe's
+        # DoesNotExistError (a doctype and an id); nothing on this path raises one holding a value (PR 34 review)
+        raise
     except Exception as e:
         failed = type(e).__name__
     frappe.db.rollback()
@@ -362,17 +364,36 @@ def _set_employee_numbers(employee, tf_ref, tf_user, numbers):
 
 def version_without_numbers(doc, method=None):
     """before_insert on Version (testifield#281, PR 34 review): a Desk edit of an Employee's bank, PAN, UAN or ESI
-    field writes its Version row without those fields' old and new values, which docinfo would otherwise send to
-    anyone who may read the Employee, whatever the fields' permission level."""
-    if doc.get("ref_doctype") != "Employee" or not doc.get("data"):
+    field, or of a Salary Slip's bank copies, writes its Version row without those fields' old and new values,
+    which docinfo would otherwise send to anyone who may read the document, whatever the fields' level."""
+    hidden = hr.HIDDEN_BY_DOCTYPE.get(doc.get("ref_doctype"))
+    if not hidden or not doc.get("data"):
         return
     try:
         data = json.loads(doc.data)
-    except ValueError:
+    except (TypeError, ValueError):
         return
     if not isinstance(data, dict) or not isinstance(data.get("changed"), list):
         return
-    kept = [c for c in data["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in hr.HIDDEN_EMPLOYEE_FIELDS)]
+    kept = [c for c in data["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in hidden)]
     if len(kept) != len(data["changed"]):
         data["changed"] = kept
         doc.data = json.dumps(data)
+
+
+def slip_bank_from_employee(doc, method=None):
+    """on_update and on_submit of Salary Slip (testifield#281, PR 34 review): the slip's bank name and account
+    number are at permission level 1 (Ashish, 25 Dec), so Frappe blanks them on a save by anyone without write at
+    that level, a Payroll Entry's run included. They are copied again from the Employee, as their fetch would
+    have, so the bank remittance always has the account. Written with set_value, so no Version row holds them."""
+    if not doc.get("employee"):
+        return
+    row = frappe.db.get_value("Employee", doc.employee, ["bank_name", "bank_ac_no"], as_dict=True)
+    if not row:
+        return
+    want = {"bank_name": row.bank_name or None, "bank_account_no": row.bank_ac_no or None}
+    if all((doc.get(k) or None) == v for k, v in want.items()):
+        return
+    frappe.db.set_value("Salary Slip", doc.name, want, update_modified=False)
+    for k, v in want.items():
+        doc.set(k, v)

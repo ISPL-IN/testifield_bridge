@@ -129,6 +129,7 @@ NUMBER_FIELDS = ("bank_name", "bank_ac_no", "ifsc_code", "pan_number", "uan", "e
 HIDDEN_EMPLOYEE_FIELDS = NUMBER_FIELDS + ("provident_fund_account", "iban")
 # the Salary Slip's copies of the Employee's bank name and account number (fetch_from), hidden the same way
 HIDDEN_SLIP_FIELDS = ("bank_name", "bank_account_no")
+HIDDEN_BY_DOCTYPE = {"Employee": HIDDEN_EMPLOYEE_FIELDS, "Salary Slip": HIDDEN_SLIP_FIELDS}
 NUMBERS_ROLE = "HR Manager"
 
 
@@ -173,8 +174,15 @@ def strip_number_history():
     the old and new values of the hidden number fields; every other change they record stays. Returns how many rows
     changed, never a value."""
     import json
-    names = [r["name"] for r in frappe.get_all("Version", filters={"ref_doctype": "Employee"},
-                                                or_filters=[["data", "like", f"%{f}%"] for f in HIDDEN_EMPLOYEE_FIELDS],
+    touched = 0
+    for doctype, hidden in HIDDEN_BY_DOCTYPE.items():
+        touched += _strip_history(doctype, hidden, json)
+    return touched
+
+
+def _strip_history(doctype, hidden, json):
+    names = [r["name"] for r in frappe.get_all("Version", filters={"ref_doctype": doctype},
+                                                or_filters=[["data", "like", f"%{f}%"] for f in hidden],
                                                 fields=["name"])]
     touched = 0
     for name in names:
@@ -185,7 +193,7 @@ def strip_number_history():
             continue
         if not isinstance(d, dict) or not isinstance(d.get("changed"), list):
             continue
-        kept = [c for c in d["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in HIDDEN_EMPLOYEE_FIELDS)]
+        kept = [c for c in d["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in hidden)]
         if len(kept) != len(d["changed"]):
             d["changed"] = kept
             frappe.db.set_value("Version", name, "data", json.dumps(d), update_modified=False)
@@ -250,7 +258,8 @@ def ensure_hr_custom_fields(strict=False):
             # after_migrate never stops a site's upgrade: the class is logged and the HR set-up (strict) fails
             if strict:
                 raise
-            frappe.log_error(title="testifield_bridge: numbers not set to HR Manager only", message=type(e).__name__)
+            # the class and the text: a doctype and role names, never a value (PR 34 review)
+            frappe.log_error(title="testifield_bridge: numbers not set to HR Manager only", message=f"{type(e).__name__}: {str(e)[:300]}")
     return sorted(fields)
 
 
