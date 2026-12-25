@@ -36,6 +36,10 @@ doc_events = {
     "Purchase Order": {
         "before_submit": "testifield_bridge.api.order_guard",
     },
+    # testifield#281: a Desk edit's Version row never keeps an Employee's bank, PAN, UAN or ESI number
+    "Version": {
+        "before_insert": "testifield_bridge.employee.version_without_numbers",
+    },
     "Leave Application": {
         "before_submit": "testifield_bridge.attendance.leave_guard",
         "before_cancel": "testifield_bridge.attendance.leave_guard",

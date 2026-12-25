@@ -290,12 +290,29 @@ def _number(key, value):
 
 
 @frappe.whitelist(methods=["POST"])     # the numbers ride in the body only, never in a URL a web server logs
-def set_employee_numbers(employee, tf_ref, tf_user, numbers):
+def set_employee_numbers(employee=None, tf_ref=None, tf_user=None, numbers=None):
     """Write any of bank_name, bank_ac_no, ifsc_code, pan_number, uan and esi_no on the Employee carrying tf_ref
     (testifield#281). testifield-hr only, under the Employee's lock, on an Employee it may read and write at the
     numbers' permission level. Each value's form is checked first and a refusal names the kind only. Written
     with set_value, so no Version row holds a number, and one Info comment names the kinds, the last four of
-    each number and who; it returns the keys set, never a value."""
+    each number and who; it returns the keys set, never a value.
+
+    Every argument defaults to None, so a call missing one is this method's own refusal, never Frappe's
+    TypeError (a 500, whose error snapshot would keep the request). Anything else that fails inside (a lock
+    timeout, a deadlock, the database) is rolled back and refused by its class alone, raised outside the
+    handler, so no traceback, chained exception or Error Log row carries a number (PR 34 review)."""
+    failed = None
+    try:
+        return _set_employee_numbers(employee, tf_ref, tf_user, numbers)
+    except (frappe.ValidationError, frappe.PermissionError):
+        raise           # this method's own refusals, which name an id or a kind, never a value
+    except Exception as e:
+        failed = type(e).__name__
+    frappe.db.rollback()
+    frappe.throw(_("the numbers could not be written ({0}); nothing written").format(failed))
+
+
+def _set_employee_numbers(employee, tf_ref, tf_user, numbers):
     hr._caller_is_hr_user()
     hr._ref(employee, "employee")
     _tf_ref(tf_ref)
@@ -304,7 +321,7 @@ def set_employee_numbers(employee, tf_ref, tf_user, numbers):
         try:
             numbers = json.loads(numbers)
         except ValueError:
-            frappe.throw(_("numbers must be an object of text values"))
+            numbers = None
     if not isinstance(numbers, dict) or not numbers:
         frappe.throw(_("numbers must be an object of one to six text values"))
     if not set(numbers) <= set(hr.NUMBER_FIELDS):
@@ -333,15 +350,29 @@ def set_employee_numbers(employee, tf_ref, tf_user, numbers):
             frappe.throw(_("Employee has no field for {0} on this site; run the bridge's HR set-up").format(missing))
         frappe.db.get_value("Employee", employee, "name", for_update=True)
         said = ", ".join(KINDS[k] if k == "bank_name" else f"{KINDS[k]} ending {values[k][-4:]}" for k in values)
-        try:
-            # set_value, never a save: no Version row keeps the old or the new number, no hook or webhook runs
-            frappe.db.set_value("Employee", employee, values, update_modified=True)
-            frappe.get_doc("Employee", employee).add_comment("Info", f"set by Testifield ({said}) by {tf_user}")
-        except Exception as e:
-            frappe.db.rollback()
-            # the database's own message could hold a value: only its class goes back
-            frappe.throw(_("the numbers could not be written ({0}); nothing written").format(type(e).__name__))
+        # set_value, never a save: no Version row keeps the old or the new number, no hook or webhook runs; a
+        # failure here is refused by its class by the caller above
+        frappe.db.set_value("Employee", employee, values, update_modified=True)
+        frappe.get_doc("Employee", employee).add_comment("Info", f"set by Testifield ({said}) by {tf_user}")
         frappe.db.commit()
     finally:
         frappe.db.sql("select release_lock(%s)", lock)
     return {"set": list(values)}
+
+
+def version_without_numbers(doc, method=None):
+    """before_insert on Version (testifield#281, PR 34 review): a Desk edit of an Employee's bank, PAN, UAN or ESI
+    field writes its Version row without those fields' old and new values, which docinfo would otherwise send to
+    anyone who may read the Employee, whatever the fields' permission level."""
+    if doc.get("ref_doctype") != "Employee" or not doc.get("data"):
+        return
+    try:
+        data = json.loads(doc.data)
+    except ValueError:
+        return
+    if not isinstance(data, dict) or not isinstance(data.get("changed"), list):
+        return
+    kept = [c for c in data["changed"] if not (isinstance(c, (list, tuple)) and c and c[0] in hr.NUMBER_FIELDS)]
+    if len(kept) != len(data["changed"]):
+        data["changed"] = kept
+        doc.data = json.dumps(data)

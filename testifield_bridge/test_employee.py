@@ -23,7 +23,7 @@ def _stub():
     f._ = lambda s: s
     f.whitelist = lambda *a, **k: (a[0] if a and callable(a[0]) else (lambda fn: fn))
     def throw(msg, exc=None):
-        raise (exc or _Throw)(msg)
+        raise (exc or f.ValidationError)(msg)        # as frappe.throw: a ValidationError by default
     f.throw = throw
     f.session = types.SimpleNamespace(user="testifield-hr@erp.internal")
     store = types.SimpleNamespace(comments=[], rows={}, locks=[], commits=0, rollbacks=0, unreadable=set(), unwritable=set(), inserted=[], saved=[], set_values=[],
@@ -671,6 +671,35 @@ class Numbers(unittest.TestCase):
         with self.assertRaises(self.f.PermissionError):
             self.ask()
         self.assertEqual(self.store.set_values, [])
+
+    def test_a_lock_timeout_or_a_missing_argument_is_refused_by_class_never_a_500(self):
+        real = self.f.db.get_value
+        def slow(dt, filters, fields, as_dict=False, for_update=False):
+            if for_update:
+                raise TimeoutError(f"Lock wait timeout exceeded while writing {GOOD['pan_number']}")
+            return real(dt, filters, fields, as_dict, for_update)
+        self.f.db.get_value = slow
+        msg = self.refused()
+        self.assertIn("TimeoutError", msg)
+        self.assertNotIn("ABCDE1234F", msg)
+        with self.assertRaises(self.f.ValidationError) as c:
+            self.ask()
+        self.assertIsNone(c.exception.__context__, "raised outside the handler: no chained exception carries a number")
+        self.assertEqual(self.store.locks[-1], "release_lock")
+        self.f.db.get_value = real
+        self.assertIn("tf_user", self.refused(tf_user=None))
+
+    def test_a_desk_edits_version_row_keeps_no_number(self):
+        import json
+        v = types.SimpleNamespace(ref_doctype="Employee", data=json.dumps({"changed": [["pan_number", "OLDPN1234X", "ABCDE1234F"],
+                                  ["designation", "Lineman", "Foreman"], ["uan", "1", "2"]]}))
+        v.get = lambda k: getattr(v, k, None)
+        self.e.version_without_numbers(v)
+        self.assertEqual(json.loads(v.data)["changed"], [["designation", "Lineman", "Foreman"]])
+        other = types.SimpleNamespace(ref_doctype="Customer", data='{"changed": [["pan_number", "a", "b"]]}')
+        other.get = lambda k: getattr(other, k, None)
+        self.e.version_without_numbers(other)
+        self.assertIn("pan_number", other.data, "only an Employee's Version row is touched")
 
     def test_a_database_error_goes_back_as_its_class_only(self):
         def boom(dt, name, values, update_modified=True):

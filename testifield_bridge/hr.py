@@ -144,7 +144,18 @@ def ensure_numbers_hr_manager_only():
     for ptype in ("read", "write"):
         update_permission_property("Employee", NUMBERS_ROLE, 1, ptype, 1)
     frappe.clear_cache(doctype="Employee")
+    others = numbers_other_roles()
+    if others:
+        # another role holding the numbers' level would read them all: a person removes it (PR 34 review)
+        frappe.throw(_("Employee permission level 1 is also given to {0}: a person removes it, so the numbers are HR Manager's alone").format(others))
     return done
+
+
+def numbers_other_roles():
+    """Roles other than HR Manager that may read Employee's permission level 1 or above, by the site's rules."""
+    table = "Custom DocPerm" if frappe.db.exists("Custom DocPerm", {"parent": "Employee"}) else "DocPerm"
+    rows = frappe.get_all(table, filters={"parent": "Employee", "permlevel": [">=", 1], "read": 1}, fields=["role"])
+    return sorted({r["role"] for r in rows} - {NUMBERS_ROLE})
 
 
 def ensure_hr_custom_fields(strict=False):
@@ -198,7 +209,13 @@ def ensure_hr_custom_fields(strict=False):
     if "Leave Application" in fields:
         backfill_leave_employee_ref()
     if "Employee" in fields:
-        ensure_numbers_hr_manager_only()
+        try:
+            ensure_numbers_hr_manager_only()
+        except Exception as e:
+            # after_migrate never stops a site's upgrade: the class is logged and the HR set-up (strict) fails
+            if strict:
+                raise
+            frappe.log_error(title="testifield_bridge: numbers not set to HR Manager only", message=type(e).__name__)
     return sorted(fields)
 
 

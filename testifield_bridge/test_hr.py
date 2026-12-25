@@ -396,6 +396,8 @@ class HrBridge(unittest.TestCase):
         perms.add_permission = lambda dt, role, permlevel=0, ptype=None: self.store.perms.append(("add", dt, role, permlevel))
         perms.update_permission_property = lambda dt, role, permlevel, ptype, value: self.store.perms.append((ptype, dt, role, permlevel, value))
         sys.modules["frappe.permissions"] = perms
+        self.store.level1_roles = ["HR Manager"]
+        self.frappe.db.exists = (lambda orig: lambda dt, *a, **k: True if dt == "Custom DocPerm" else orig(dt, *a, **k))(self.frappe.db.exists)
         logged = []
         self.frappe.log_error = lambda title, message: logged.append(message)
         def sql(q, *a):
@@ -403,7 +405,7 @@ class HrBridge(unittest.TestCase):
             dt = q.split("`tab")[1].split("`")[0]
             return [[shared_counts.get(dt, (0, 0))[0 if "having" in q else 1]]]
         self.frappe.db.sql = sql
-        self.frappe.get_all = lambda *a, **k: []
+        self.frappe.get_all = lambda dt, *a, **k: [{"role": r} for r in self.store.level1_roles] if dt in ("Custom DocPerm", "DocPerm") else []
         return made, logged
 
     def test_tf_ref_is_unique_where_no_records_share_one_and_nothing_is_rewritten(self):
@@ -429,6 +431,15 @@ class HrBridge(unittest.TestCase):
         self.assertTrue(all(d["property"] == "permlevel" and d["value"] == "1" for d in self.store.setters))
         self.assertEqual(self.store.perms, [("add", "Employee", "HR Manager", 1), ("read", "Employee", "HR Manager", 1, 1),
                                             ("write", "Employee", "HR Manager", 1, 1)])
+
+    # PR 34 review: another role holding the numbers' level stops the HR set-up, and never an upgrade
+    def test_another_role_at_the_numbers_level_is_refused_on_setup_logged_on_migrate(self):
+        made, logged = self._fields_stub({})
+        self.store.level1_roles = ["HR Manager", "HR User"]
+        with self.assertRaisesRegex(_Throw, "HR User"):
+            self.hr.ensure_hr_custom_fields(strict=True)
+        self.hr.ensure_hr_custom_fields()
+        self.assertIn(("_Throw",), [(m,) for m in logged] or [(None,)], "after_migrate logs the class and goes on")
 
     def test_the_hr_secret_is_returned_only_when_the_key_is_made(self):
         first = self.hr.make_hr_integration_user()
